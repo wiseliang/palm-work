@@ -1,0 +1,19 @@
+node_modules/
+data/
+android/build/
+signing/
+*.db*
+.env
+build/
+
+# Private data and generated local build files
+.env.*
+!.env.example
+__pycache__/
+*.pyc
+*.jks
+*.keystore
+*.apk
+*.idsig
+*.sqlite
+*.sqlite3

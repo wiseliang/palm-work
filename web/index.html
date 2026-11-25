@@ -1,0 +1,139 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#255FAD"><title>掌心工作簿</title>
+  <link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="accounts.css"><link rel="stylesheet" href="materials.css">
+</head>
+<body>
+  <main id="login-view" class="login-view" hidden>
+    <header class="auth-cover">
+      <a class="auth-brand" href="./"><span class="brand-mark" aria-hidden="true">✓</span><span>掌心工作簿</span></a>
+      <p class="auth-cover-note">工作记录保存在服务器。换设备时，用同一账号登录即可查看。</p>
+    </header>
+    <section class="auth-sheet" aria-labelledby="auth-title">
+    <h1 id="auth-title">登录工作簿</h1>
+    <p id="auth-caption" class="muted">查看你的待办和待汇报。</p>
+    <div class="auth-tabs" role="tablist" aria-label="账号入口"><button id="auth-login-tab" role="tab" aria-selected="true" aria-controls="login-form">登录</button><button id="auth-register-tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="register-form">注册账号</button></div>
+    <form id="login-form" role="tabpanel" aria-labelledby="auth-login-tab">
+      <label>账号<input id="login-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" placeholder="请输入你的账号"></label>
+      <label>密码<span class="password-field"><input id="login-password" type="password" autocomplete="current-password" required maxlength="200" placeholder="请输入密码"><button type="button" class="password-toggle" data-password="login-password" aria-label="显示密码">显示</button></span></label>
+      <div class="auth-help"><span>旧版账号名为 <strong>owner</strong></span><button id="forgot-password" type="button" class="text-button">忘记密码？</button></div>
+      <p id="login-error" class="error" role="alert"></p><button class="primary" type="submit">登录工作簿</button>
+    </form>
+    <form id="register-form" role="tabpanel" aria-labelledby="auth-register-tab" hidden>
+      <label>账号<input id="register-username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required minlength="3" maxlength="32" pattern="[a-zA-Z0-9][a-zA-Z0-9_\-]{2,31}" placeholder="例如：xiaolin_01"><small>3—32位字母、数字、下划线或短横线，首位为字母或数字</small></label>
+      <label><span>怎么称呼你 <small class="optional">选填</small></span><input id="register-name" type="text" autocomplete="nickname" maxlength="30" placeholder="用于显示，可填写中文"></label>
+      <label>设置密码<span class="password-field"><input id="register-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="至少8个字符"><button type="button" class="password-toggle" data-password="register-password" aria-label="显示密码">显示</button></span></label>
+      <label>确认密码<input id="register-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="再次输入密码"></label>
+      <p id="register-error" class="error" role="alert"></p><button type="submit" class="primary">创建账号</button>
+    </form>
+    <form id="recover-form" hidden>
+      <label>账号<input id="recover-username" type="text" autocomplete="username" autocapitalize="none" required minlength="3" maxlength="32" placeholder="需要找回的账号"></label>
+      <label>账号恢复码<input id="recover-code" type="text" autocomplete="off" spellcheck="false" required maxlength="200" placeholder="注册或上次改密时保存的恢复码"></label>
+      <label>新密码<span class="password-field"><input id="recover-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required placeholder="至少8个字符"><button type="button" class="password-toggle" data-password="recover-password" aria-label="显示密码">显示</button></span></label>
+      <label>确认新密码<input id="recover-confirm" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label>
+      <p class="muted small">重置后，旧密码和旧恢复码失效，其他设备会退出登录。</p><p id="recover-error" class="error" role="alert"></p><button class="primary" type="submit">重设密码并登录</button><button id="back-to-login" class="text-button auth-back" type="button">返回登录</button>
+      <p class="small muted">没有恢复码时，请联系服务维护者协助重置。</p>
+    </form>
+    </section>
+  </main>
+  <div id="app-view" hidden>
+    <header class="topbar"><a class="brand" href="./"><span aria-hidden="true">✓</span> 掌心工作簿</a><div class="toolbar"><button id="archive-button" class="quiet">归档</button><button id="export-button" class="quiet">导出</button><button id="settings-button" class="icon-button" aria-label="设置">⚙</button></div></header>
+    <nav class="work-navigation" aria-label="工作簿模块">
+      <button id="nav-work" type="button" aria-current="page">工作清单</button>
+      <button id="nav-materials" type="button">年度资料库</button>
+    </nav>
+    <main class="workspace" id="work-workspace">
+      <section class="day-heading"><div><p id="date-caption" class="muted"></p><h1 id="day-title">今天的工作</h1></div><button id="today-button" class="quiet">回到今天</button></section>
+      <div id="date-controls" class="date-controls"><button id="previous-day" class="icon-button" aria-label="前一天">‹</button><label class="date-picker"><span class="date-text">查看日期</span><input id="selected-date" type="date" required></label><button id="next-day" class="icon-button" aria-label="后一天">›</button></div>
+      <div id="tabs" class="tabs" role="tablist" aria-label="工作模块"><button id="todo-tab" role="tab" aria-selected="true" data-kind="todo">待办 <span id="todo-count">0</span></button><button id="report-tab" role="tab" aria-selected="false" data-kind="report">待汇报 <span id="report-count">0</span></button></div>
+      <div id="archive-controls" class="archive-controls" hidden><label>从<input type="date" id="archive-from" required></label><label>到<input type="date" id="archive-to" required></label><label>搜索<input type="search" id="archive-search" placeholder="事项或汇报对象" maxlength="200"></label><button id="archive-refresh" class="quiet">查询</button></div>
+      <div class="list-caption"><span id="list-caption">今天与此前未完成的事项</span><button id="refresh-button" class="quiet">刷新</button></div>
+      <p id="load-error" class="error" role="alert" hidden></p>
+      <section id="task-list" aria-live="polite" aria-label="工作清单"></section>
+      <p id="sync-caption" class="sync-caption"></p>
+      <div class="bottom-actions"><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div>
+    </main>
+    <main id="materials-workspace" class="workspace" hidden>
+      <header class="materials-heading">
+        <div><h1>年度资料库</h1><p class="muted">按工作日期收录成果、照片和原件。</p></div>
+        <button class="primary" id="material-add" type="button">新增资料</button>
+      </header>
+      <form id="material-filters" class="material-filters">
+        <label>年份<select id="material-year"></select></label>
+        <label>项目<select id="material-project-filter"><option value="">所有项目</option></select></label>
+        <label>关键词<input id="material-search" type="search" maxlength="100" placeholder="事项、成果或文件名"></label>
+        <label class="check-label material-pending"><input id="material-pending" type="checkbox">待整理</label>
+        <button class="quiet" type="submit">筛选</button>
+      </form>
+      <div class="material-summary">
+        <p id="material-count" role="status"></p>
+        <a id="material-export" class="quiet" download hidden>下载年度包</a>
+      </div>
+      <p id="materials-error" class="error" role="alert"></p>
+      <section id="material-list" aria-label="资料记录"></section>
+      <div id="material-pages" class="material-pages" hidden>
+        <button id="material-prev" class="quiet" type="button">上一页</button>
+        <span id="material-page"></span>
+        <button id="material-next" class="quiet" type="button">下一页</button>
+      </div>
+    </main>
+  </div>
+  <dialog id="material-dialog" aria-labelledby="material-dialog-title">
+    <form id="material-form">
+      <div class="dialog-heading">
+        <h2 id="material-dialog-title">新增资料</h2>
+        <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+      </div>
+      <label>事项标题<input id="material-title" maxlength="160" required></label>
+      <div class="form-row">
+        <label>工作日期<input id="material-date" type="date" min="1000-01-01" max="9999-12-31" required></label>
+        <label>项目<input id="material-project" maxlength="80" list="material-projects" placeholder="留空放入待整理"><datalist id="material-projects"></datalist></label>
+      </div>
+      <label>关联工作事项<select id="material-task"><option value="">暂不关联</option></select></label>
+      <label>成果说明<textarea id="material-outcome" rows="3" maxlength="4000" placeholder="记录已经完成的工作和结果"></textarea></label>
+      <label class="material-file-pick">选择照片或文件
+        <input id="material-files" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv">
+        <small>每次最多 10 份，单份 25 MB，合计 75 MB。</small>
+      </label>
+      <ul id="material-existing" class="material-file-list"></ul>
+      <label id="material-cover-field" hidden>代表照片<select id="material-cover"></select></label>
+      <p class="form-error error" role="alert"></p>
+      <button id="material-save" type="submit" class="primary">保存资料</button>
+      <button id="material-delete" type="button" class="quiet danger" hidden>删除该条资料</button>
+    </form>
+  </dialog>
+  <dialog id="task-dialog"><form id="task-form"><div class="dialog-heading"><h2 id="task-form-title">新增事项</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <label>事项名称<input id="task-title" maxlength="200" required placeholder="写下需要做的一件事" autocomplete="off"></label>
+    <div class="form-row"><label>模块<select id="task-kind"><option value="todo">待办</option><option value="report">待汇报</option></select></label><label>计划日期<input id="task-date" type="date" required></label></div>
+    <div class="form-row"><label>优先级<select id="task-priority"><option value="normal">普通</option><option value="high">重要</option></select></label><label>汇报对象<input id="task-report-to" maxlength="200" placeholder="选填"></label></div>
+    <label id="report-check" class="check-label"><input id="task-needs-report" type="checkbox">完成后转入待汇报</label>
+    <label>备注<textarea id="task-notes" rows="4" maxlength="10000" placeholder="进展、补充说明或汇报要点"></textarea></label>
+    <p class="form-error error" role="alert"></p><button type="submit" class="primary">保存事项</button>
+  </form></dialog>
+  <dialog id="export-dialog"><form id="export-form"><div class="dialog-heading"><h2>导出工作记录</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <p class="muted">生成 Excel 文件，方便整理周报、月报。</p><div class="form-row"><label>开始日期<input id="export-from" type="date" required></label><label>结束日期<input id="export-to" type="date" required></label></div>
+    <label>日期口径<select id="export-basis"><option value="planned">按计划日期</option><option value="archived">按归档日期</option></select></label><label>事项范围<select id="export-status"><option value="all">全部事项</option><option value="active">未归档</option><option value="archived">已归档</option></select></label><p class="form-error error" role="alert"></p><button type="submit" class="primary">导出 Excel</button><a id="download-link" class="download-link" hidden download>保存 Excel 文件</a>
+  </form></dialog>
+  <dialog id="settings-dialog"><div class="dialog-heading"><h2>设置</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <div class="account-summary"><span class="account-avatar" aria-hidden="true">✓</span><div><strong id="account-name"></strong><p id="account-username" class="muted small"></p></div></div><h3>掌心助理联动</h3><p class="muted">接口已预留，尚未连接掌心助理。只有你生成并配置令牌后，其他服务才能访问记录。</p><p id="integration-status"></p><label>允许的权限<select id="integration-scope"><option value="read">只读：查看事项和变更</option><option value="write">读写：查看、新增和修改事项</option></select></label>
+    <div class="button-row"><button id="generate-token" class="quiet">生成联动令牌</button><button id="revoke-token" class="quiet danger">撤销令牌</button></div><div id="token-panel" hidden><p class="muted">令牌只显示这一次，请保存到对接服务的安全配置中。重新生成会撤销旧令牌。</p><textarea id="integration-token" readonly rows="3" aria-label="联动令牌"></textarea></div><p id="settings-error" class="error" role="alert"></p>
+    <hr><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><p class="muted small">掌心工作簿 1.2.0 · 日期按北京时间</p>
+  </dialog>
+  <dialog id="password-dialog"><form id="password-form"><div class="dialog-heading"><h2 id="password-heading">修改账号密码</h2><button id="password-close" type="button" class="icon-button" data-close aria-label="关闭">×</button></div><p class="muted">使用至少8个字符的新密码。修改后，此账号的其他设备和联动令牌会退出授权，并生成新的恢复码。</p><label>原密码<input id="old-password" type="password" autocomplete="current-password" required maxlength="200"></label><label>新密码<input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label><label>再次输入新密码<input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label><p class="form-error error" role="alert"></p><button type="submit" class="primary">保存新密码</button></form></dialog>
+  <dialog id="recovery-dialog" aria-labelledby="recovery-title" aria-describedby="recovery-description">
+    <h2 id="recovery-title">保存账号恢复码</h2>
+    <p id="recovery-description" class="muted">忘记密码时，可以用恢复码重设密码。恢复码只显示这一次，请保存在自己能找到的地方。</p>
+    <p id="recovery-account" class="recovery-account"></p>
+    <label>恢复码<textarea id="saved-recovery-code" readonly rows="2" spellcheck="false"></textarea></label>
+    <p id="copy-status" class="muted small" role="status"></p>
+    <div class="recovery-actions">
+      <button id="copy-recovery" type="button" class="primary">复制恢复码</button>
+      <button id="finish-recovery" type="button" class="quiet">直接继续</button>
+    </div>
+    <p class="recovery-note">可以直接继续，工作记录会照常保存在服务器。忘记密码且没有恢复码时，请联系维护者。</p>
+  </dialog>
+  <dialog id="detail-dialog"><div class="dialog-heading"><h2>事项详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div><div id="detail-body"></div></dialog>
+  <div id="toast" role="status" hidden></div><script type="module" src="app.js"></script>
+</body></html>

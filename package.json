@@ -1,0 +1,27 @@
+{
+  "name": "palm-work",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs",
+    "test": "node --test test/*.test.mjs"
+  },
+  "engines": {
+    "node": ">=22.13"
+  },
+  "dependencies": {
+    "busboy": "1.6.0",
+    "exceljs": "4.4.0",
+    "express": "5.1.0"
+  },
+  "overrides": {
+    "exceljs": {
+      "uuid": "11.1.1"
+    },
+    "body-parser": "2.4.0"
+  },
+  "devDependencies": {
+    "playwright-core": "^1.56.0"
+  }
+}
