@@ -233,19 +233,60 @@
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.1 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.2 · 日期按北京时间</p>
     </main>
   </div>
-  <dialog id="partner-work-dialog" aria-labelledby="partner-work-title">
-    <div class="dialog-heading"><h2 id="partner-work-title">亲密号工作记录</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+  <dialog id="partner-work-dialog" aria-labelledby="partner-work-title" class="partner-board-dialog">
+    <header class="dialog-heading partner-board-heading">
+      <h2 id="partner-work-title">亲密号工作看板</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+    </header>
     <form id="partner-work-form">
-      <div class="form-row"><label>开始日期<input id="partner-from" type="date" required></label><label>结束日期<input id="partner-to" type="date" required></label></div>
-      <label>查看内容<select id="partner-work-type"><option value="tasks">工作事项</option><option value="materials">资料记录</option></select></label>
-      <button class="quiet outline" type="submit">查询</button>
+      <div class="partner-board-period">
+        <div class="period-tabs" role="group" aria-label="看板周期">
+          <button class="quiet" type="button" data-partner-period="week" aria-pressed="false">按周</button>
+          <button class="quiet" type="button" data-partner-period="month" aria-pressed="true">按月</button>
+          <button class="quiet" type="button" data-partner-period="custom" aria-pressed="false">自选</button>
+        </div>
+        <div class="partner-board-step" id="partner-period-step">
+          <button id="partner-previous" class="quiet outline" type="button" aria-label="上一个周期">‹</button>
+          <strong id="partner-period-label"></strong>
+          <button id="partner-next" class="quiet outline" type="button" aria-label="下一个周期">›</button>
+        </div>
+      </div>
+      <div class="form-row partner-custom-dates" id="partner-custom-dates" hidden>
+        <label>开始日期<input id="partner-from" type="date" required></label>
+        <label>结束日期<input id="partner-to" type="date" required></label>
+        <button class="quiet outline" type="submit">查询</button>
+      </div>
+      <div class="partner-board-summary" id="partner-board-summary" role="group" aria-label="点击统计数字筛选明细"></div>
+      <p class="muted small partner-board-basis">待办与待汇报按计划日期，归档按归档日期，资料按工作发生日期统计。</p>
+      <div class="partner-board-grid">
+        <section class="partner-board-detail" aria-labelledby="partner-detail-title">
+          <div class="partner-board-subheading">
+            <h3 id="partner-detail-title">明细</h3>
+            <button id="partner-all" class="quiet" type="button" hidden>清除筛选</button>
+          </div>
+          <div class="partner-board-search">
+            <label><span class="visually-hidden">搜索标题、备注或项目</span><input type="search" id="partner-board-search" placeholder="搜索标题、备注或项目" maxlength="100"></label>
+            <button class="quiet outline" type="submit">搜索</button>
+          </div>
+          <p id="partner-board-filter" class="muted small"></p>
+          <p id="partner-work-status" class="muted small" role="status"></p>
+          <div id="partner-work-list" class="partner-links"></div>
+          <button id="partner-more" class="quiet outline" type="button" hidden>显示更多</button>
+        </section>
+        <aside class="partner-board-insights" aria-label="工作分布">
+          <section aria-labelledby="partner-trend-title">
+            <h3 id="partner-trend-title">归档与资料分布</h3>
+            <ol id="partner-board-trend" class="partner-board-trend"></ol>
+          </section>
+          <section aria-labelledby="partner-projects-title">
+            <h3 id="partner-projects-title">资料项目</h3>
+            <ul id="partner-board-projects" class="partner-board-projects"></ul>
+          </section>
+        </aside>
+      </div>
     </form>
-    <p id="partner-work-status" class="muted small" role="status"></p>
-    <div id="partner-work-list" class="partner-links"></div>
-    <button id="partner-more" class="quiet outline" type="button" hidden>显示更多</button>
   </dialog>
   <dialog id="recognition-dialog" aria-labelledby="recognition-heading">
     <div class="dialog-heading"><h2 id="recognition-heading">文字识别稿</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>

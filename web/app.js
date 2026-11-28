@@ -449,8 +449,7 @@ function clearPartnerState() {
   partnerRevision++;
   partnerView=null;
   $('#partner-links').replaceChildren();
-  $('#partner-work-list').replaceChildren();
-  $('#partner-work-status').textContent='';
+  clearPartnerBoard();
   $('#partner-status').textContent='';
   $('#partner-code').value='';
   $('#partner-code-panel').hidden=true;
@@ -523,6 +522,10 @@ function renderPartnerHome(data) {
     return;
   }
   const selected=partners.find(link=>link.id===preview.id);
+  const board=partnerNode('button','打开工作看板','quiet outline partner-board-open');
+  board.type='button';
+  board.onclick=()=>openPartnerWork(selected.id,partnerDisplay(selected));
+  body.append(board);
   for (const link of partners) {
     const button=partnerNode('button','','quiet');
     button.type='button';
@@ -574,7 +577,7 @@ function renderPartnerHome(data) {
     recent.append(events);
   } else recent.append(partnerNode('p','暂无更新','small muted'));
   for (const [title,type,rows] of [['近期事项','tasks',preview.tasks],['近期资料','materials',preview.materials]]) {
-    const region=section(title,{label:'按日期查看',run:()=>openPartnerWork(selected.id,partnerDisplay(selected),type)});
+    const region=section(title,{label:'查看明细',run:()=>openPartnerWork(selected.id,partnerDisplay(selected),type)});
     const entries=partnerNode('div','','partner-home-list');
     for (const row of rows) entries.append(partnerEntry(row));
     region.append(rows.length?entries:partnerNode('p','暂无记录','small muted'));
@@ -593,6 +596,7 @@ async function refreshPartnerHome() {
     const data=await api('work-partners/home'+query);
     if (!current()) return;
     error.textContent='';
+    if (partnerView&&!data.partners.some(link=>link.id===partnerView.id)) partnerDialog.close();
     const newest=Math.max(0,...data.partners.map(link=>link.latest));
     if (lastPartnerNotice && (newest>lastPartnerNotice.newest||data.pending>lastPartnerNotice.pending)
       && !document.hidden && $('#toast').hidden && !document.querySelector('dialog[open]')) {
@@ -648,7 +652,7 @@ async function refreshPartners() {
         button.onclick=()=>fn(button);
         actions.append(button);
       };
-      if (link.accepted_at) action('查看工作',()=>openPartnerWork(link.id,caption));
+      if (link.accepted_at) action('工作看板',()=>openPartnerWork(link.id,caption));
       if (!link.accepted_at&&link.outgoing&&link.username) action('确认绑定',button=>{
         if (!confirm('确认与 '+caption+' 绑定并双向共享工作内容？')) return;
         return partnerAction(button,async()=>{
@@ -708,54 +712,192 @@ $('#partner-join').onsubmit=event=>{
   });
 };
 
-function openPartnerWork(id,caption,type='tasks') {
-  partnerView={id,page:0,query:null};
-  $('#partner-work-title').textContent=caption+'的工作记录';
-  $('#partner-from').value=monthStart();
-  $('#partner-to').value=nowDate();
-  $('#partner-work-type').value=type;
+const boardTypes={todo:'待办',report:'待汇报',archived:'已归档',materials:'资料'};
+const boardDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'UTC',month:'numeric',day:'numeric'});
+
+function boardPeriod() {
+  const view=partnerView;
+  if (view.period==='custom') return [$('#partner-from').value,$('#partner-to').value];
+  if (view.period==='month') {
+    const first=archiveMonth(view.anchor);
+    return [first,dayOffset(archiveMonth(first,1),-1)];
+  }
+  const weekday=new Date(view.anchor+'T12:00:00Z').getUTCDay();
+  const monday=dayOffset(view.anchor,-((weekday+6)%7));
+  return [monday,dayOffset(monday,6)];
+}
+
+function updateBoardPeriod() {
+  const custom=partnerView.period==='custom';
+  const [from,to]=boardPeriod();
+  $('#partner-custom-dates').hidden=!custom;
+  $('#partner-period-step').hidden=custom;
+  for (const button of document.querySelectorAll('[data-partner-period]')) {
+    button.setAttribute('aria-pressed',String(button.dataset.partnerPeriod===partnerView.period));
+  }
+  if (!custom) {
+    $('#partner-from').value=from;
+    $('#partner-to').value=to;
+    const caption=day=>boardDate.format(new Date(day+'T12:00:00Z'));
+    $('#partner-period-label').textContent=from.slice(0,4)+' 年 '+caption(from)+' – '+caption(to);
+  }
+  return [from,to];
+}
+
+function clearPartnerBoard() {
+  $('#partner-board-summary').replaceChildren();
+  $('#partner-board-trend').replaceChildren();
+  $('#partner-board-projects').replaceChildren();
+  $('#partner-work-list').replaceChildren();
+  $('#partner-board-search').value='';
+  $('#partner-board-filter').textContent='';
+  $('#partner-work-status').textContent='';
+  $('#partner-all').hidden=true;
+  $('#partner-more').hidden=true;
+}
+
+function openPartnerWork(id,caption,type='all') {
+  partnerView={id,page:0,total:0,query:null,period:'month',anchor:nowDate(),type:type==='tasks'?'all':type,project:null};
+  clearPartnerBoard();
+  $('#partner-work-title').textContent=caption+'的工作看板';
   openDialog('#partner-work-dialog');
   void loadPartnerWork();
 }
 
-async function loadPartnerWork(more=false) {
+function filterPartnerBoard(type,project=null,focus) {
+  if (!partnerView) return;
+  partnerView.type=type;
+  partnerView.project=project;
+  void loadPartnerWork(false,focus);
+}
+
+function renderBoardSummary(data,view) {
+  const metrics=$('#partner-board-summary');
+  const projects=$('#partner-board-projects');
+  const trend=$('#partner-board-trend');
+  const priorFocus=document.activeElement?.dataset.boardMetric;
+  metrics.replaceChildren();
+  for (const [key,label] of Object.entries(boardTypes)) {
+    const button=partnerNode('button','','quiet');
+    button.type='button';
+    button.dataset.boardMetric=key;
+    button.setAttribute('aria-pressed',String(view.type===key&&view.project===null));
+    button.onclick=()=>filterPartnerBoard(view.type===key&&view.project===null?'all':key,null,key);
+    button.append(partnerNode('span',label),partnerNode('strong',String(data.totals[key])));
+    metrics.append(button);
+    if (priorFocus===key) button.focus({preventScroll:true});
+  }
+  projects.replaceChildren();
+  for (const {project,count} of data.projects) {
+    const row=partnerNode('li','');
+    const chip=partnerNode('button','','quiet');
+    chip.type='button';
+    chip.setAttribute('aria-pressed',String(view.project===project));
+    chip.onclick=()=>{
+      filterPartnerBoard(view.project===project?'all':'materials',view.project===project?null:project);
+      $('#partner-detail-title').scrollIntoView({block:'nearest'});
+    };
+    chip.append(partnerNode('span',project||'待整理'),partnerNode('strong',String(count)));
+    row.append(chip);
+    projects.append(row);
+  }
+  if (!data.projects.length) projects.append(partnerNode('li','此范围内暂无资料','muted small'));
+  trend.replaceChildren();
+  const max=data.trend.reduce((maximum,item)=>Math.max(maximum,item.archived+item.materials),1);
+  for (const item of data.trend) {
+    const row=partnerNode('li','');
+    const bar=partnerNode('meter','');
+    bar.max=max;
+    bar.value=item.archived+item.materials;
+    bar.setAttribute('aria-hidden','true');
+    const caption=data.cadence==='month'?item.label.slice(0,4)+'/'+item.label.slice(5):
+      boardDate.format(new Date(item.label+'T12:00:00Z'))+(data.cadence==='week'?'起':'');
+    row.append(partnerNode('strong',caption),bar,partnerNode('span','归档 '+item.archived+' · 资料 '+item.materials,'muted small'));
+    trend.append(row);
+  }
+  if (!data.trend.length) trend.append(partnerNode('li','此范围内暂无归档和资料','muted small'));
+}
+
+async function loadPartnerWork(more=false,metricFocus) {
   const view=partnerView;
-  if (!partnerDialog.open || !view) return;
+  if (!partnerDialog.open||!view) return;
   const request=++partnerRevision;
   const status=$('#partner-work-status');
   const list=$('#partner-work-list');
   const next=$('#partner-more');
   next.hidden=true;
   if (!more) {
-    view.query=new URLSearchParams({from:$('#partner-from').value,to:$('#partner-to').value,type:$('#partner-work-type').value});
+    const [from,to]=updateBoardPeriod();
+    const q=$('#partner-board-search').value.trim();
+    view.query=new URLSearchParams({from,to,type:view.type,q});
+    if (view.project!==null) view.query.set('project',view.project);
+    const filters=[boardTypes[view.type],view.project===null?'':view.project||'待整理',q?'关键词 '+q:''].filter(Boolean);
+    $('#partner-board-filter').textContent=filters.join(' · ');
+    $('#partner-all').hidden=filters.length===0;
     view.page=0;
     list.replaceChildren();
+    if (!from||!to||from>to) {
+      $('#partner-board-summary').replaceChildren();
+      $('#partner-board-trend').replaceChildren();
+      $('#partner-board-projects').replaceChildren();
+      status.textContent='请选择起止日期，开始日期应不晚于结束日期。';
+      return;
+    }
   }
   status.textContent='正在读取…';
   try {
-    const {rows,hasMore}=await api('work-partners/'+encodeURIComponent(view.id)+'/work?'+new URLSearchParams([...view.query,['page',view.page+1]]));
-    if (request!==partnerRevision || !partnerDialog.open) return;
+    const query=new URLSearchParams([...view.query,['page',view.page+1]]);
+    const response=await api('work-partners/'+encodeURIComponent(view.id)+'/dashboard?'+query);
+    if (request!==partnerRevision||!partnerDialog.open) return;
     view.page++;
-    for (const row of rows) {
-      list.append(partnerEntry(row));
+    if (response.totals) {
+      view.total=response.total;
+      renderBoardSummary(response,view);
     }
-    status.textContent=list.children.length?'共显示 '+list.children.length+' 条':'这个日期范围内没有记录';
-    next.hidden=!hasMore;
+    if (metricFocus) $('#partner-board-summary').querySelector('[data-board-metric="'+metricFocus+'"]')?.focus({preventScroll:true});
+    for (const row of response.rows) {
+      const entry=partnerEntry(row);
+      const summary=entry.querySelector('summary');
+      const date=boardDate.format(new Date(row.date+'T12:00:00Z'));
+      summary.replaceChildren(partnerNode('span',row.title),partnerNode('span',boardTypes[row.item_type]+' · '+date,'small muted'));
+      if (row.item_type==='archived') entry.querySelector('.detail-meta').textContent='归档于 '+row.date;
+      list.append(entry);
+    }
+    status.textContent=view.total?'已显示 '+list.children.length+' / '+view.total+' 条':'此日期范围和筛选条件下没有记录';
+    next.hidden=!response.hasMore;
   } catch(error) {
-    if (request!==partnerRevision || !partnerDialog.open) return;
-    if (error.status===404) list.replaceChildren();
+    if (request!==partnerRevision||!partnerDialog.open) return;
+    if (error.status===404) clearPartnerBoard();
     status.textContent=error.message;
   }
 }
+for (const button of document.querySelectorAll('[data-partner-period]')) {
+  button.onclick=()=>{
+    if (!partnerView) return;
+    partnerView.period=button.dataset.partnerPeriod;
+    void loadPartnerWork();
+  };
+}
+function stepPartnerPeriod(amount) {
+  const view=partnerView;
+  if (!view||view.period==='custom') return;
+  view.anchor=view.period==='week'?dayOffset(view.anchor,amount*7):archiveMonth(view.anchor,amount);
+  void loadPartnerWork();
+}
+$('#partner-previous').onclick=()=>stepPartnerPeriod(-1);
+$('#partner-next').onclick=()=>stepPartnerPeriod(1);
+$('#partner-all').onclick=()=>{
+  $('#partner-board-search').value='';
+  filterPartnerBoard('all');
+};
 $('#partner-work-form').onsubmit=event=>{event.preventDefault();void loadPartnerWork();};
 $('#partner-more').onclick=()=>loadPartnerWork(true);
 partnerDialog.addEventListener('close',()=>{
   if (partnerDialog.open) return;
   partnerView=null;
   partnerRevision++;
-  $('#partner-work-title').textContent='亲密号工作记录';
-  $('#partner-work-list').replaceChildren();
-  $('#partner-work-status').textContent='';
+  $('#partner-work-title').textContent='亲密号工作看板';
+  clearPartnerBoard();
 });
 
 async function integrationStatus(){

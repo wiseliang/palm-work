@@ -118,11 +118,25 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.deepEqual((await (await guest.request(shared+'&type=materials')).json()).rows,[{
       title:'会议记录样本',project:'设备维护',date:day,outcome:'记录整改情况'
     }]);
+    const archivedAt=(await completed.json()).task.archived_at;
+    const archivedDay=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',dateStyle:'short'}).format(new Date(archivedAt));
+    const from=[day,archivedDay].sort()[0],to=[day,archivedDay].sort().at(-1);
+    const board='work-partners/'+id+'/dashboard?'+new URLSearchParams({from,to});
+    assert.equal((await outsider.request(board)).status,404);
+    const summary=await (await owner.request(board)).json();
+    assert.deepEqual(summary.totals,{todo:0,report:0,archived:1,materials:1});
+    assert.equal(summary.rows.find(row=>row.item_type==='archived').date,archivedDay);
+    assert.deepEqual(summary.projects,[{project:'',count:1}]);
+    assert.equal(summary.trend.reduce((total,row)=>total+row.archived,0),1);
+    assert.equal((await (await owner.request(board+'&type=materials&project=&q=资料更新')).json()).rows.length,1);
+    assert.equal((await (await owner.request(board+'&type=materials&project=其他项目')).json()).rows.length,0);
+    assert.equal((await owner.request(board+'&type=todo&project=错误条件')).status,400);
     assert.equal((await guest.request(route+'/document')).status,404);
     assert.equal((await request(guest,'work-partners/'+id,{},'DELETE')).status,200);
     assert.equal((await guest.request(shared)).status,404);
     assert.equal((await owner.request(shared)).status,404);
     assert.equal((await home(owner)).preview,null);
+    assert.equal((await owner.request(board)).status,404);
   } finally {
     await new Promise(resolve=>server.close(resolve));
     service.close();

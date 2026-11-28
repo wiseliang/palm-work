@@ -348,3 +348,57 @@ dialog::backdrop { background: #172d24ad; }
   .work-board[data-archive="false"] #work-grid { grid-template-columns: minmax(0,1fr); gap: 16px; }
   .work-board[data-archive="false"] .date-controls { grid-template-columns: minmax(109px,.7fr) minmax(210px,1.35fr) auto; gap: 12px; padding-inline: 13px; }
 }
+
+dialog.partner-board-dialog {
+  width: min(936px, calc(100% - 32px));
+  max-width: none;
+  padding: 0 24px 24px;
+  background: #fbfcf8;
+}
+.partner-board-heading { position: sticky; top: 0; z-index: 1; margin: 0 0 14px; padding: 15px 0; background: #fbfcf8; border-bottom: 1px solid var(--rule); }
+.partner-board-heading h2 { overflow-wrap: anywhere; }
+.partner-board-period, .partner-board-step, .partner-board-subheading { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.partner-board-period .period-tabs { flex: 0 0 auto; }
+.partner-board-step button { min-width: 42px; }
+#partner-period-label { min-width: 0; text-align: center; font-size: .85rem; font-variant-numeric: tabular-nums; }
+.partner-custom-dates { margin-top: 10px; align-items: end; }
+.partner-custom-dates label, .partner-board-search label { margin: 0; }
+.partner-board-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 8px; margin-top: 13px; }
+.partner-board-summary button { display: flex; flex-direction: column-reverse; align-items: flex-start; gap: 4px; min-height: 70px; border: 1px solid var(--rule); background: #fff; border-radius: 9px; }
+.partner-board-summary button[aria-pressed="true"] { background: #e4efe3; border-color: #9ab79c; }
+.partner-board-summary strong { font-size: 1.5rem; line-height: 1.02; font-variant-numeric: tabular-nums; }
+.partner-board-basis { margin: 8px 0 13px; }
+.partner-board-grid { display: grid; grid-template-columns: minmax(0,1.5fr) minmax(0,1fr); gap: 16px; align-items: start; }
+.partner-board-grid h3 { margin: 0; }
+.partner-board-detail, .partner-board-insights > section { border: 1px solid var(--rule); border-radius: 11px; padding: 12px; background: #fff; }
+.partner-board-subheading { min-height: 44px; }
+.partner-board-search { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 8px; }
+.partner-board-insights { display: grid; min-width: 0; gap: 12px; }
+.partner-board-trend, .partner-board-projects { list-style: none; padding: 0; margin: 10px 0 0; }
+.partner-board-trend li { display: grid; grid-template-columns: minmax(66px,.65fr) minmax(0,1fr); gap: 4px 7px; align-items: center; padding: 4px 0; font-size: .83rem; }
+.partner-board-trend li span:last-child { grid-column: 2; }
+.partner-board-trend meter { width: 100%; height: 8px; accent-color: #33725a; }
+.partner-board-trend meter::-webkit-meter-optimum-value { background: #33725a; }
+.partner-board-projects button { display: flex; width: 100%; gap: 8px; align-items: center; justify-content: space-between; border-bottom: 1px solid #edf2eb; text-align: left; overflow-wrap: anywhere; }
+.partner-board-projects button[aria-pressed="true"] { background: #e4efe3; }
+#partner-board-filter { margin: 8px 0 0; }
+#partner-board-filter:empty { display: none; }
+@media (max-width: 690px) {
+  dialog.partner-board-dialog { width: calc(100% - 18px); padding: 0 13px 16px; max-height: 94dvh; }
+  .partner-board-grid { grid-template-columns: 1fr; gap: 12px; }
+  .partner-board-period { flex-wrap: wrap; }
+  .partner-board-step { flex: 1 0 100%; }
+  .partner-board-summary { gap: 5px; }
+  .partner-board-summary button { min-height: 58px; padding: 7px 6px; }
+  .partner-custom-dates { flex-wrap: wrap; }
+  .partner-custom-dates label { flex-basis: calc(50% - 6px); }
+}
+.partner-board-open { margin-top: 10px; font-weight: 690; }
+
+.partner-board-detail summary { display: grid; grid-template-columns: 13px minmax(0,1fr) auto; align-items: baseline; gap: 5px; list-style: none; }
+.partner-board-detail summary::-webkit-details-marker { display: none; }
+.partner-board-detail summary::before { content: '▸'; color: var(--accent); }
+.partner-board-detail details[open] summary::before { content: '▾'; }
+.partner-board-detail summary span:first-child { overflow-wrap: anywhere; }
+.partner-board-detail summary span:last-child { white-space: nowrap; font-size: .78rem; }
+.partner-board-projects { max-height: 256px; overflow: auto; }

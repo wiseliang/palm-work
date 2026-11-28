@@ -195,6 +195,55 @@ export function installWorkSharing(app, db) {
     res.json({ok:true});
   });
 
+  const dashboardRows=`WITH range(start,end,owner) AS (VALUES(?,?,?)), scoped AS (
+    SELECT t.id,t.title,t.notes,t.planned_date AS date,t.kind,t.status,t.updated_at,
+      CASE WHEN t.kind='report' THEN 'report' ELSE 'todo' END AS item_type,NULL AS project,NULL AS outcome
+      FROM tasks t,range r WHERE t.user_id=r.owner AND t.status='active' AND t.planned_date BETWEEN r.start AND r.end
+    UNION ALL
+    SELECT t.id,t.title,t.notes,date(t.archived_at,'+8 hours'),t.kind,t.status,t.updated_at,'archived',NULL,NULL
+      FROM tasks t,range r WHERE t.user_id=r.owner AND t.status='archived'
+      AND t.archived_at >= strftime('%Y-%m-%dT%H:%M:%fZ',r.start,'-8 hours')
+      AND t.archived_at < strftime('%Y-%m-%dT%H:%M:%fZ',r.end,'+16 hours')
+    UNION ALL
+    SELECT m.id,m.title,NULL,m.occurred,NULL,NULL,m.updated_at,'materials',m.project,m.outcome
+      FROM material_records m,range r WHERE m.user_id=r.owner AND m.occurred BETWEEN r.start AND r.end
+  )`;
+  const boardTotals=db.prepare(dashboardRows+' SELECT item_type,count(*) AS count FROM scoped GROUP BY item_type');
+  const boardProjects=db.prepare(dashboardRows+` SELECT project,count(*) AS count FROM scoped WHERE item_type='materials'
+    GROUP BY project ORDER BY count DESC,project`);
+  const boardTrend=db.prepare(dashboardRows+` SELECT CASE ? WHEN 'week' THEN date(date,'-6 days','weekday 1') WHEN 'month' THEN substr(date,1,7) ELSE date END AS label,
+    sum(item_type='archived') AS archived,sum(item_type='materials') AS materials
+    FROM scoped WHERE item_type IN ('archived','materials') GROUP BY label ORDER BY label`);
+  const boardFilter=` WHERE (?='all' OR item_type=?) AND (? IS NULL OR project=?)
+    AND (?='' OR instr(lower(title||' '||coalesce(notes,outcome,'')||' '||coalesce(project,'')),lower(?))>0)`;
+  const boardDetails=db.prepare(dashboardRows+
+    ' SELECT title,notes,date,kind,status,item_type,project,outcome FROM scoped'+boardFilter+
+    ' ORDER BY date DESC,updated_at DESC,id LIMIT 31 OFFSET ?');
+  const boardCount=db.prepare(dashboardRows+' SELECT count(*) AS total FROM scoped'+boardFilter);
+
+  app.get('/api/work-partners/:id/dashboard',(req,res)=>{
+    const user=req.user.id;
+    const row=activePartner(req.params.id,user);
+    const other=row.owner_id===user?row.guest_id:row.owner_id;
+    const from=date(req.query.from??today().slice(0,7)+'-01'),to=date(req.query.to??today());
+    if (from>to) fail(400,'开始日期不能晚于结束日期');
+    const {type='all',page='1',q='',project=null}=req.query;
+    if (!['all','todo','report','archived','materials'].includes(type)) fail(400,'工作内容类型无效');
+    if (typeof page!=='string'||!/^[1-9]\d{0,5}$/.test(page)) fail(400,'页码无效');
+    if (typeof q!=='string'||q.length>100||project!==null&&(typeof project!=='string'||project.length>80||type!=='materials')) fail(400,'筛选条件无效');
+    const args=[from,to,other];
+    const keyword=q.trim();
+    const filters=[...args,type,type,project,project,keyword,keyword];
+    const rows=boardDetails.all(...filters,(Number(page)-1)*30);
+    if (page!=='1') return res.json({rows:rows.slice(0,30),hasMore:rows.length>30});
+    const days=(Date.parse(to)-Date.parse(from))/86400000+1;
+    const cadence=days<=31?'day':days<=180?'week':'month';
+    const totals={todo:0,report:0,archived:0,materials:0};
+    for (const value of boardTotals.all(...args)) totals[value.item_type]=value.count;
+    res.json({rows:rows.slice(0,30),hasMore:rows.length>30,totals,total:boardCount.get(...filters).total,
+      projects:boardProjects.all(...args),cadence,trend:boardTrend.all(...args,cadence)});
+  });
+
   app.get('/api/work-partners/:id/work', (req,res) => {
     const row = activePartner(req.params.id,req.user.id);
     const other = row.owner_id === req.user.id ? row.guest_id : row.owner_id;
