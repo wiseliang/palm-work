@@ -20,6 +20,45 @@ export function installWorkSharing(app, db) {
     CREATE UNIQUE INDEX IF NOT EXISTS work_partners_one_pair
       ON work_partners(min(owner_id,guest_id),max(owner_id,guest_id)) WHERE guest_id IS NOT NULL;
   `);
+  const columns=new Set(db.prepare('PRAGMA table_info(work_partners)').all().map(column=>column.name));
+  for (const name of ['since_event','owner_seen','guest_seen']) {
+    if (!columns.has(name)) db.exec('ALTER TABLE work_partners ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0');
+  }
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS work_partner_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      source TEXT NOT NULL,
+      record_id TEXT NOT NULL,
+      action TEXT NOT NULL,
+      at INTEGER NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS work_partner_events_user ON work_partner_events(user_id,id DESC);
+  `);
+  const time="CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
+  for (const [table,source,operation,alias,action,condition] of [
+    ['tasks','task','INSERT','NEW',"'created'","NEW.status<>'deleted'"],
+    ['tasks','task','UPDATE','NEW',`CASE WHEN NEW.status='deleted' THEN 'removed'
+      WHEN NEW.status='archived' AND OLD.status<>'archived' THEN 'archived'
+      WHEN NEW.status='active' AND OLD.status='archived' THEN 'restored'
+      WHEN NEW.kind='report' AND OLD.kind<>'report' THEN 'report' ELSE 'updated' END`,
+      `OLD.status<>'deleted' AND (NEW.status<>OLD.status OR NEW.kind<>OLD.kind OR NEW.title<>OLD.title
+        OR NEW.notes<>OLD.notes OR NEW.planned_date<>OLD.planned_date)`],
+    ['material_records','material','INSERT','NEW',"'created'",'1'],
+    ['material_records','material','UPDATE','NEW',"'updated'",
+      'NEW.title<>OLD.title OR NEW.project<>OLD.project OR NEW.outcome<>OLD.outcome OR NEW.occurred<>OLD.occurred'],
+    ['material_records','material','DELETE','OLD',"'removed'",'1']
+  ]) {
+    db.exec(`CREATE TRIGGER IF NOT EXISTS work_partner_event_${table}_${operation}
+      AFTER ${operation} ON ${table} WHEN (${condition}) AND EXISTS (
+        SELECT 1 FROM work_partners WHERE accepted_at IS NOT NULL
+        AND (owner_id=${alias}.user_id OR guest_id=${alias}.user_id)
+      ) BEGIN
+        INSERT INTO work_partner_events(user_id,source,record_id,action,at)
+        VALUES(${alias}.user_id,'${source}',${alias}.id,${action},${time});
+      END;`);
+  }
+
   const byId = db.prepare('SELECT * FROM work_partners WHERE id=?');
   const prune = db.prepare('DELETE FROM work_partners WHERE accepted_at IS NULL AND expires_at<=?');
   const ownedRows = db.prepare(`SELECT p.id,p.accepted_at,p.expires_at,
@@ -43,6 +82,63 @@ export function installWorkSharing(app, db) {
     const user = req.user.id;
     prune.run(Date.now());
     res.json({links:ownedRows.all(user,user,user,user).map(row=>({...row,outgoing:Boolean(row.outgoing)}))});
+  });
+
+  function activePartner(id,user) {
+    const row=own(id,user);
+    if (!row.accepted_at) fail(404,'亲密号绑定尚未确认');
+    return row;
+  }
+  const latest=db.prepare('SELECT coalesce(max(id),0) AS id FROM work_partner_events');
+  const partnerSummaries=db.prepare(`SELECT p.id,u.id AS other,u.username,u.display_name,p.since_event,
+    CASE WHEN p.owner_id=? THEN p.owner_seen ELSE p.guest_seen END AS seen
+    FROM work_partners p JOIN users u ON u.id=CASE WHEN p.owner_id=? THEN p.guest_id ELSE p.owner_id END
+    WHERE (p.owner_id=? OR p.guest_id=?) AND p.accepted_at IS NOT NULL
+    ORDER BY p.accepted_at,p.id`);
+  const unread=db.prepare('SELECT count(*) AS unread,coalesce(max(id),0) AS latest FROM work_partner_events WHERE user_id=? AND id>?');
+  const updates=db.prepare(`SELECT e.id,e.source,e.action,e.at,
+    CASE WHEN e.action='removed' THEN NULL WHEN e.source='task' THEN t.title ELSE m.title END AS title
+    FROM work_partner_events e
+    LEFT JOIN tasks t ON e.source='task' AND t.id=e.record_id AND t.user_id=e.user_id AND t.status<>'deleted'
+    LEFT JOIN material_records m ON e.source='material' AND m.id=e.record_id AND m.user_id=e.user_id
+    WHERE e.user_id=? AND e.id>? ORDER BY e.id DESC LIMIT 12`);
+  const latestTasks=db.prepare(`SELECT title,notes,planned_date AS date,kind,status
+    FROM tasks WHERE user_id=? AND status IN ('active','archived')
+    ORDER BY updated_at DESC,id LIMIT 4`);
+  const latestMaterials=db.prepare(`SELECT title,project,outcome,occurred AS date
+    FROM material_records WHERE user_id=? ORDER BY updated_at DESC,id LIMIT 3`);
+
+  app.get('/api/work-partners/home',(req,res)=>{
+    const user=req.user.id;
+    const summaries=partnerSummaries.all(user,user,user,user).map(row=>{
+      const state=unread.get(row.other,row.seen);
+      return {...row,...state};
+    });
+    const selected=summaries.find(row=>row.id===req.query.partner)
+      ?? summaries.find(row=>row.unread>0) ?? summaries[0];
+    const preview=selected ? {
+      id:selected.id,through:selected.latest||selected.seen,
+      updates:updates.all(selected.other,selected.since_event).map(event=>({...event,unread:event.id>selected.seen})),
+      tasks:latestTasks.all(selected.other),materials:latestMaterials.all(selected.other)
+    } : null;
+    const pending=db.prepare('SELECT count(*) AS count FROM work_partners WHERE owner_id=? AND guest_id IS NOT NULL AND accepted_at IS NULL AND expires_at>?').get(user,Date.now()).count;
+    res.json({
+      partners:summaries.map(({id,username,display_name,unread,latest})=>({id,username,display_name,unread,latest})),
+      preview,pending
+    });
+  });
+
+  app.post('/api/work-partners/:id/read',(req,res)=>{
+    const user=req.user.id;
+    const row=activePartner(req.params.id,user);
+    const owner=row.owner_id===user;
+    const other=owner?row.guest_id:row.owner_id;
+    const through=req.body.through;
+    const column=owner?'owner_seen':'guest_seen';
+    if (!Number.isSafeInteger(through) || through<row.since_event ||
+      through>Math.max(row.since_event,unread.get(other,row.since_event).latest)) fail(400,'更新位置无效，请刷新后重试');
+    db.prepare(`UPDATE work_partners SET ${column}=max(${column},?) WHERE id=?`).run(through,row.id);
+    res.json({ok:true});
   });
 
   app.post('/api/work-partners/invite', (req,res) => {
@@ -85,7 +181,11 @@ export function installWorkSharing(app, db) {
   app.post('/api/work-partners/:id/approve', (req,res) => {
     const row = own(req.params.id,req.user.id);
     if (row.owner_id !== req.user.id || !row.guest_id) fail(409,'只有发起人可以确认对方的申请');
-    if (!row.accepted_at) db.prepare('UPDATE work_partners SET accepted_at=? WHERE id=?').run(Date.now(),row.id);
+    if (!row.accepted_at) {
+      const baseline=latest.get().id;
+      db.prepare(`UPDATE work_partners SET accepted_at=?,since_event=?,owner_seen=?,guest_seen=? WHERE id=?`)
+        .run(Date.now(),baseline,baseline,baseline,row.id);
+    }
     res.json({ok:true});
   });
 
@@ -96,8 +196,7 @@ export function installWorkSharing(app, db) {
   });
 
   app.get('/api/work-partners/:id/work', (req,res) => {
-    const row = own(req.params.id,req.user.id);
-    if (!row.accepted_at) fail(404,'亲密号绑定尚未确认');
+    const row = activePartner(req.params.id,req.user.id);
     const other = row.owner_id === req.user.id ? row.guest_id : row.owner_id;
     const {type='tasks',page='1'} = req.query;
     if (!['tasks','materials'].includes(type)) fail(400,'工作内容类型无效');

@@ -9,10 +9,11 @@ const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>'
 const nowDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
 let taskDraft=null;
 let selected=nowDate(),kind='todo',archive=false,tasks=[],upcoming=[],editing=null,requestId=0,mustChange=false,toastTimer,downloadUrl,authEpoch=0,currentUser=null;
-function notify(message, followup){
+function notify(message, followup, label='查看归档'){
   const toast=$('#toast'), action=$('#toast-action');
   $('#toast-message').textContent=message;
   action.hidden=!followup;
+  action.textContent=label;
   action.onclick=followup?()=>{toast.hidden=true;followup();}:null;
   toast.hidden=false;
   clearTimeout(toastTimer);
@@ -49,6 +50,7 @@ async function api(route,{method='GET',body,raw=false,headers={},signal,progress
 function logoutUI(){
   materials.reset();
   clearPartnerState();
+  resetPartnerHome();
   taskDraft=null;
   authEpoch++;requestId++;currentUser=null;mustChange=false;tasks=[];upcoming=[];editing=null;archive=false;kind='todo';selected=nowDate();
   $('#task-list').replaceChildren();$('#upcoming-list').replaceChildren();$('#sidebar-display').textContent='';$('#detail-body').replaceChildren();$('#app-view').hidden=true;$('#login-view').hidden=false;
@@ -72,6 +74,10 @@ function showWorkspace(view, focus=false){
   if(archive&&view!=='archive'){tasks=[];upcoming=[];}
   archive=view==='archive';
   $('#work-workspace').hidden=!workView;
+  $('#work-board').dataset.archive=String(archive);
+  $('#work-home-switch').hidden=archive;
+  $('#partner-home').hidden=archive;
+  if (view==='work') setWorkPerspective('mine');
   $('#account-workspace').hidden=view!=='account';
   $('#archive-button').hidden=archive;
   $('#archive-export-button').hidden=!archive;
@@ -85,6 +91,7 @@ function showWorkspace(view, focus=false){
   $('#skip-content').href='#'+headingId;
   if(workView){render();load();}
   else requestId++;
+  if(view==='work'||!lastPartnerNotice) void refreshPartnerHome();
   if(focus){window.scrollTo(0,0);$('#'+headingId).focus();}
 }
 
@@ -457,6 +464,172 @@ function partnerNode(tag,text,classes='') {
   return element;
 }
 
+let partnerHomeChoice=null, partnerHomeSignature='', partnerHomeTimer, partnerHomeRevision=0;
+let lastPartnerNotice=null;
+
+function setWorkPerspective(perspective) {
+  $('#work-board').dataset.perspective=perspective;
+  $('#work-mine-tab').setAttribute('aria-pressed',String(perspective==='mine'));
+  $('#work-partner-tab').setAttribute('aria-pressed',String(perspective==='partners'));
+  if (!$('#work-workspace').hidden && !archive) {
+    $('#skip-content').href=perspective==='partners'?'#partner-home-title':'#day-title';
+  }
+}
+
+function openPartnerHome() {
+  if ($('#work-workspace').hidden || archive) showWorkspace('work');
+  setWorkPerspective('partners');
+  window.scrollTo(0,0);
+  $('#partner-home-title').focus();
+  void refreshPartnerHome();
+}
+
+function managePartners() {
+  $('#settings-button').click();
+  $('#partners-title').focus({preventScroll:true});
+  $('#partner-account-section').scrollIntoView({block:'start'});
+}
+
+function partnerEntry(row) {
+  const entry=partnerNode('details','');
+  const metadata=row.kind ? [row.date,row.kind==='todo'?'待办':'待汇报',row.status==='archived'?'已归档':'未归档'] : [row.date,row.project||'待整理'];
+  entry.append(partnerNode('summary',row.title),partnerNode('p',metadata.join(' · '),'detail-meta'),
+    partnerNode('p',row.notes||row.outcome||'暂无说明','detail-notes'));
+  return entry;
+}
+
+function partnerDisplay(link) {
+  return link.display_name||link.username;
+}
+
+function renderPartnerHome(data) {
+  const {partners,preview,pending}=data;
+  const count=partners.reduce((sum,link)=>sum+link.unread,0);
+  const badge=$('#work-partner-unread');
+  const actionable=count+pending;
+  badge.textContent=actionable ? String(Math.min(99,actionable))+(actionable>99?'+':'') : '';
+  badge.setAttribute('aria-label',actionable+' 条待查看');
+  badge.hidden=!actionable;
+  $('#work-nav-unread').hidden=!actionable;
+  $('#partner-home-caption').textContent=pending ? pending+' 条申请待确认' : count ? count+' 条未读更新' : partners.length ? '双方共享的工作动态' : '';
+  const people=$('#partner-home-people');
+  const body=$('#partner-home-content');
+  const priorFocus=people.contains(document.activeElement)?document.activeElement.dataset.partner:null;
+  people.replaceChildren();
+  body.replaceChildren();
+  people.hidden=!partners.length;
+  if (!preview) {
+    body.append(partnerNode('p','绑定后，可在这里查看对方的近期事项、资料和更新。','muted partner-home-empty'));
+    return;
+  }
+  const selected=partners.find(link=>link.id===preview.id);
+  for (const link of partners) {
+    const button=partnerNode('button','','quiet');
+    button.type='button';
+    button.dataset.partner=link.id;
+    button.setAttribute('aria-pressed',String(link.id===preview.id));
+    button.append(partnerNode('span',partnerDisplay(link)));
+    if (link.unread&&partners.length>1) button.append(partnerNode('span',String(link.unread),'partner-count'));
+    button.onclick=()=>{
+      partnerHomeChoice=link.id;
+      void refreshPartnerHome();
+    };
+    people.append(button);
+    if (priorFocus===link.id) button.focus({preventScroll:true});
+  }
+  function section(title,action) {
+    const region=partnerNode('section','','partner-home-section');
+    const header=partnerNode('header','');
+    header.append(partnerNode('h3',title));
+    if (action) {
+      const button=partnerNode('button',action.label,'quiet');
+      button.type='button';
+      button.onclick=()=>action.run(button);
+      header.append(button);
+    }
+    region.append(header);
+    body.append(region);
+    return region;
+  }
+  const recent=section('更新动态',selected.unread ? {label:'全部标为已读',run:async button=>{
+    button.disabled=true;
+    try {
+      await api('work-partners/'+preview.id+'/read',{method:'POST',body:{through:preview.through}});
+      await refreshPartnerHome();
+    } catch(error) {
+      $('#partner-home-error').textContent=error.message;
+    } finally { button.disabled=false; }
+  }} : null);
+  if (preview.updates.length) {
+    const events=partnerNode('ul','','partner-home-list');
+    const labels={created:'新增',updated:'更新',removed:'删除',archived:'归档',restored:'恢复',report:'转待汇报'};
+    const formatting=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'});
+    for (const event of preview.updates.slice(0,6)) {
+      const row=partnerNode('li','');
+      const detail=labels[event.action]+(event.source==='task'?'事项':'资料');
+      row.append(partnerNode('strong',event.title||detail),partnerNode('p',
+        (event.unread?'未读 · ':'')+detail+' · '+formatting.format(event.at),event.unread?'small partner-event-unread':'small muted'));
+      events.append(row);
+    }
+    recent.append(events);
+  } else recent.append(partnerNode('p','暂无更新','small muted'));
+  for (const [title,type,rows] of [['近期事项','tasks',preview.tasks],['近期资料','materials',preview.materials]]) {
+    const region=section(title,{label:'按日期查看',run:()=>openPartnerWork(selected.id,partnerDisplay(selected),type)});
+    const entries=partnerNode('div','','partner-home-list');
+    for (const row of rows) entries.append(partnerEntry(row));
+    region.append(rows.length?entries:partnerNode('p','暂无记录','small muted'));
+  }
+}
+
+async function refreshPartnerHome() {
+  clearTimeout(partnerHomeTimer);
+  const owner=currentUser?.id;
+  if (!owner||mustChange||document.hidden) return;
+  const request=++partnerHomeRevision;
+  const current=()=>request===partnerHomeRevision&&owner===currentUser?.id;
+  const error=$('#partner-home-error');
+  try {
+    const query=partnerHomeChoice?'?'+new URLSearchParams({partner:partnerHomeChoice}):'';
+    const data=await api('work-partners/home'+query);
+    if (!current()) return;
+    error.textContent='';
+    const newest=Math.max(0,...data.partners.map(link=>link.latest));
+    if (lastPartnerNotice && (newest>lastPartnerNotice.newest||data.pending>lastPartnerNotice.pending)
+      && !document.hidden && $('#toast').hidden && !document.querySelector('dialog[open]')) {
+      notify('亲密号有新动态',openPartnerHome,'查看亲密号');
+    }
+    lastPartnerNotice={newest:Math.max(lastPartnerNotice?.newest??0,newest),pending:data.pending};
+    const signature=JSON.stringify(data);
+    if (signature!==partnerHomeSignature) {
+      partnerHomeSignature=signature;
+      renderPartnerHome(data);
+    }
+  } catch(issue) {
+    if (current()) error.textContent=issue.message;
+  } finally {
+    if (current()&&!document.hidden) partnerHomeTimer=setTimeout(refreshPartnerHome,30000);
+  }
+}
+
+function resetPartnerHome() {
+  clearTimeout(partnerHomeTimer);
+  partnerHomeRevision++;
+  partnerHomeChoice=null;
+  partnerHomeSignature='';
+  lastPartnerNotice=null;
+  setWorkPerspective('mine');
+  $('#partner-home-people').replaceChildren();
+  $('#partner-home-content').replaceChildren();
+  $('#partner-home-caption').textContent='';
+  $('#partner-home-error').textContent='';
+  $('#work-nav-unread').hidden=true;
+  $('#work-partner-unread').hidden=true;
+}
+
+$('#work-mine-tab').onclick=()=>setWorkPerspective('mine');
+$('#work-partner-tab').onclick=()=>{setWorkPerspective('partners');void refreshPartnerHome();};
+$('#partner-home-settings').onclick=managePartners;
+
 async function refreshPartners() {
   const owner=currentUser?.id;
   try {
@@ -512,6 +685,7 @@ async function partnerAction(button,fn) {
     if (currentUser?.id!==owner) return;
     $('#partner-status').textContent=message;
     await refreshPartners();
+    void refreshPartnerHome();
   } catch(error) { if (currentUser?.id===owner) $('#partner-status').textContent=error.message; }
   finally { button.disabled=false; }
 }
@@ -534,12 +708,12 @@ $('#partner-join').onsubmit=event=>{
   });
 };
 
-function openPartnerWork(id,caption) {
+function openPartnerWork(id,caption,type='tasks') {
   partnerView={id,page:0,query:null};
   $('#partner-work-title').textContent=caption+'的工作记录';
   $('#partner-from').value=monthStart();
   $('#partner-to').value=nowDate();
-  $('#partner-work-type').value='tasks';
+  $('#partner-work-type').value=type;
   openDialog('#partner-work-dialog');
   void loadPartnerWork();
 }
@@ -563,11 +737,7 @@ async function loadPartnerWork(more=false) {
     if (request!==partnerRevision || !partnerDialog.open) return;
     view.page++;
     for (const row of rows) {
-      const entry=partnerNode('details','');
-      const metadata=row.kind ? [row.date,row.kind==='todo'?'待办':'待汇报',row.status==='archived'?'已归档':'未归档'] : [row.date,row.project||'待整理'];
-      entry.append(partnerNode('summary',row.title),partnerNode('p',metadata.join(' · '),'detail-meta'),
-        partnerNode('p',row.notes||row.outcome||'暂无说明','detail-notes'));
-      list.append(entry);
+      list.append(partnerEntry(row));
     }
     status.textContent=list.children.length?'共显示 '+list.children.length+' 条':'这个日期范围内没有记录';
     next.hidden=!hasMore;
@@ -600,9 +770,14 @@ $('#revoke-token').onclick=async()=>{try{await api('integration/revoke',{method:
 function showPassword(forced=false){$('#password-form').reset();$('#password-heading').textContent=forced?'首次使用，请设置新密码':'修改访问密码';$('#password-close').hidden=forced;openDialog('#password-dialog');}
 $('#password-dialog').addEventListener('cancel',e=>{if(mustChange)e.preventDefault();});
 $('#change-password').onclick=()=>showPassword();
-$('#password-form').addEventListener('submit',async e=>{e.preventDefault();const error=$('#password-form .form-error');error.textContent='';if($('#new-password').value!==$('#confirm-password').value){error.textContent='两次新密码不一致';return;}const button=e.submitter;button.disabled=true;try{const result=await api('password',{method:'POST',body:{current:$('#old-password').value,password:$('#new-password').value}});mustChange=false;currentUser=result.user;$('#password-dialog').close();$('#password-form').reset();notify('新密码已保存');showRecovery(result.recoveryCode);await load();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}});
+$('#password-form').addEventListener('submit',async e=>{e.preventDefault();const error=$('#password-form .form-error');error.textContent='';if($('#new-password').value!==$('#confirm-password').value){error.textContent='两次新密码不一致';return;}const button=e.submitter;button.disabled=true;try{const result=await api('password',{method:'POST',body:{current:$('#old-password').value,password:$('#new-password').value}});mustChange=false;currentUser=result.user;$('#password-dialog').close();$('#password-form').reset();notify('新密码已保存');showRecovery(result.recoveryCode);void refreshPartnerHome();await load();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}});
 $('#logout-button').onclick=async()=>{try{await api('logout',{method:'POST',body:{}});logoutUI();}catch(e){$('#settings-error').textContent=e.message;}};
 const materials = setupMaterials({api, notify, nowDate, openDialog, showTask: details, showTaskDraft: openTaskDraft, showLibrary:()=>showWorkspace('materials',true), account: () => currentUser?.id});
-window.addEventListener('online',()=>{if(!$('#app-view').hidden&&!mustChange)load();});
-document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#app-view').hidden&&!mustChange&&!document.querySelector('dialog[open]'))load();});
+window.addEventListener('online',()=>{if(!$('#app-view').hidden&&!mustChange){load();void refreshPartnerHome();}});
+document.addEventListener('visibilitychange',()=>{
+  if (document.hidden) {clearTimeout(partnerHomeTimer);return;}
+  if ($('#app-view').hidden||mustChange) return;
+  if (!document.querySelector('dialog[open]')) load();
+  void refreshPartnerHome();
+});
 try{const session=await api('session');if(session.authenticated){currentUser=session.user;await enter(session.mustChange);}else logoutUI();}catch(e){logoutUI();$('#login-error').textContent='暂时无法连接服务器，请检查网络后刷新。';}

@@ -44,7 +44,7 @@
         <a class="skip-link" href="#day-title" id="skip-content">跳到工作内容</a>
         <a class="brand" href="./"><span aria-hidden="true">✓</span>掌心工作簿</a>
         <nav class="work-navigation" aria-label="主要页面">
-          <button id="nav-work" type="button" aria-current="page"><span class="nav-symbol nav-checklist" aria-hidden="true"></span><span>工作</span></button>
+          <button id="nav-work" type="button" aria-current="page"><span class="nav-symbol nav-checklist" aria-hidden="true"></span><span>工作</span><span id="work-nav-unread" class="work-nav-unread" hidden><span class="visually-hidden">亲密号有待查看的更新</span></span></button>
           <button id="nav-materials" type="button"><span class="nav-symbol nav-folder" aria-hidden="true"></span><span>资料</span></button>
           <button id="nav-review" type="button"><span class="nav-symbol nav-archive" aria-hidden="true"></span><span>回顾</span></button>
           <button id="settings-button" type="button"><span class="nav-symbol nav-account" aria-hidden="true"></span><span>我的</span></button>
@@ -53,6 +53,12 @@
       </div>
     </header>
     <main class="workspace" id="work-workspace">
+      <div id="work-home-switch" class="work-home-switch" role="group" aria-label="工作首页">
+        <button id="work-mine-tab" type="button" aria-pressed="true" aria-controls="my-work-column">我的工作</button>
+        <button id="work-partner-tab" type="button" aria-pressed="false" aria-controls="partner-home"><span>亲密号</span><span id="work-partner-unread" class="partner-count" hidden></span></button>
+      </div>
+      <div class="work-board" id="work-board" data-archive="false" data-perspective="mine">
+      <div id="my-work-column">
       <section class="day-heading" data-enter><div><h1 id="day-title" tabindex="-1">今天的工作</h1><p id="list-caption" class="muted" hidden></p></div><div class="heading-actions"><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div></section>
       <div class="work-mode"><button id="archive-export-button" class="quiet outline" type="button" hidden>导出本期归档</button><button id="archive-button" class="quiet outline" type="button">查看归档</button></div>
       <section id="date-controls" class="date-controls" aria-label="查看日期">
@@ -105,6 +111,17 @@
         <aside id="work-context" class="work-context" aria-label="日期与计划">
           <section class="context-panel" id="upcoming-panel" hidden><header><h2>近期计划</h2></header><div id="upcoming-list"></div></section>
         </aside>
+      </div>
+      </div>
+      <section id="partner-home" class="partner-home" aria-labelledby="partner-home-title">
+        <header class="partner-home-heading">
+          <div><h2 id="partner-home-title" tabindex="-1">亲密号</h2><p id="partner-home-caption" class="muted small"></p></div>
+          <button id="partner-home-settings" class="quiet" type="button">管理绑定</button>
+        </header>
+        <div id="partner-home-people" class="partner-home-people" role="group" aria-label="选择亲密号" hidden></div>
+        <p id="partner-home-error" class="small error" role="status"></p>
+        <div id="partner-home-content"></div>
+      </section>
       </div>
     </main>
     <main id="materials-workspace" class="workspace" hidden>
@@ -203,8 +220,8 @@
     <main id="account-workspace" class="workspace" hidden><h1 id="account-title" tabindex="-1">我的</h1>
     <div class="account-summary"><span class="account-avatar" aria-hidden="true">✓</span><div><strong id="account-name"></strong><p id="account-username" class="muted small"></p></div></div><section class="dialog-section"><h3>掌心助理联动</h3><p class="muted">掌心助理绑定后，可以在对话里跨月份、项目查资料，也能追问原文出处。授权可随时撤销。</p><p id="integration-status"></p><label>允许的权限<select id="integration-scope"><option value="review">总结只读：按对话查询本账号资料和摘录</option><option value="read">事项只读：查看事项和变更</option><option value="write">读写：查看、新增和修改事项</option></select></label>
     <div class="button-row"><button id="generate-token" class="quiet">生成联动令牌</button><button id="revoke-token" class="quiet danger">撤销所选类型令牌</button></div><div id="token-panel" hidden><p class="muted">令牌只显示这一次，请保存到对接服务的安全配置中。重新生成会撤销同类的手动令牌。撤销总结权限会同时撤销一键授权。</p><textarea id="integration-token" readonly rows="3" aria-label="联动令牌"></textarea></div><p id="settings-error" class="error" role="alert"></p></section>
-    <section class="dialog-section" aria-labelledby="partners-title">
-      <h3 id="partners-title">亲密号</h3>
+    <section id="partner-account-section" class="dialog-section" aria-labelledby="partners-title">
+      <h3 id="partners-title" tabindex="-1">亲密号</h3>
       <p class="muted">双方确认后，可互相查看待办、待汇报、归档事项及资料记录的标题和成果说明。附件原件和独立文字稿仍保存在各自账号，可随时解绑。</p>
       <div class="button-row"><button id="partner-invite" class="quiet outline" type="button">生成邀请码</button><button id="partner-refresh" class="quiet" type="button">刷新绑定</button></div>
       <label id="partner-code-panel" hidden>邀请码有效期 24 小时<input id="partner-code" type="text" readonly spellcheck="false"></label>
@@ -216,7 +233,7 @@
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.0 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.1 · 日期按北京时间</p>
     </main>
   </div>
   <dialog id="partner-work-dialog" aria-labelledby="partner-work-title">

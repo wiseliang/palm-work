@@ -88,3 +88,5 @@ h3 { font-size: 1.8rem; margin-bottom: 10px; }
   .feature-visual a { width: min(76%,235px); }
   .upload-layout .screen { width: min(90%,280px); }
 }
+
+.feature .feature-link { margin-top: 14px; }

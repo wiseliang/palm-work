@@ -83,9 +83,38 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.deepEqual((await (await guest.request(shared)).json()).rows,[{
       title:manuscript.title,notes:text,date:day,kind:'todo',status:'active'
     }]);
+    const home=async(client)=>(await (await client.request('work-partners/home')).json());
+    assert.equal((await home(outsider)).preview,null);
+    assert.equal((await home(owner)).partners[0].unread,0);
+    assert.equal((await home(guest)).preview.tasks[0].title,manuscript.title);
     const otherTask=await request(guest,'v1/tasks',{title:'对方的计划',planned_date:day});
     assert.equal(otherTask.status,201);
+    const {task:guestTask}=await otherTask.json();
     assert.equal((await (await owner.request(shared)).json()).rows[0].title,'对方的计划');
+    const firstNotice=await home(owner);
+    assert.equal(firstNotice.partners[0].unread,1);
+    assert.equal(firstNotice.preview.updates[0].action,'created');
+    assert.equal(firstNotice.preview.updates[0].title,'对方的计划');
+    assert.equal((await home(guest)).partners[0].unread,0);
+    const completed=await request(guest,'v1/tasks/'+guestTask.id,{action:'complete',version:guestTask.version},'PATCH');
+    assert.equal(completed.status,200);
+    assert.equal((await home(owner)).partners[0].unread,2);
+    const read='work-partners/'+id+'/read';
+    assert.equal((await request(outsider,read,{through:firstNotice.preview.through})).status,404);
+    assert.equal((await request(owner,read,{through:firstNotice.preview.through+100})).status,400);
+    assert.equal((await request(owner,read,{through:firstNotice.preview.through})).status,200);
+    const oneLeft=await home(owner);
+    assert.equal(oneLeft.partners[0].unread,1);
+    assert.equal(oneLeft.preview.updates[0].action,'archived');
+    assert.equal((await request(owner,read,{through:oneLeft.preview.through})).status,200);
+    assert.equal((await home(owner)).partners[0].unread,0);
+    const nextMaterial=new FormData();
+    nextMaterial.set('metadata',JSON.stringify({title:'资料更新样本',occurred:day}));
+    assert.equal((await request(guest,'materials/upload',nextMaterial)).status,201);
+    const update=await home(owner);
+    assert.equal(update.partners[0].unread,1);
+    assert.equal(update.preview.updates[0].source,'material');
+    assert.equal(update.preview.materials[0].title,'资料更新样本');
     assert.deepEqual((await (await guest.request(shared+'&type=materials')).json()).rows,[{
       title:'会议记录样本',project:'设备维护',date:day,outcome:'记录整改情况'
     }]);
@@ -93,6 +122,7 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.equal((await request(guest,'work-partners/'+id,{},'DELETE')).status,200);
     assert.equal((await guest.request(shared)).status,404);
     assert.equal((await owner.request(shared)).status,404);
+    assert.equal((await home(owner)).preview,null);
   } finally {
     await new Promise(resolve=>server.close(resolve));
     service.close();
