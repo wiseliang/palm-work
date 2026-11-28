@@ -58,6 +58,8 @@ public final class MainActivity extends Activity {
     private LinearLayout errorPanel;
     private ValueCallback<Uri[]> fileCallback;
     private Uri[] chosenDocuments;
+    private IncomingShare incomingShare;
+    private String armedShare, shareOwner;
     private WebMessagePort uploadPort;
     private int uploadPage;
     private boolean uploadPortReady;
@@ -137,6 +139,11 @@ public final class MainActivity extends Activity {
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
         UploadSelection.cleanup(this);
+        if (state!=null) {
+            incomingShare=IncomingShare.restore(state.getBundle("inbox_share"),getPackageName());
+            shareOwner=state.getString("inbox_owner");
+        }
+        else if (IncomingShare.accepts(getIntent())) receiveShare(getIntent());
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
         root.setBackgroundColor(Color.rgb(247, 248, 243));
@@ -237,6 +244,15 @@ public final class MainActivity extends Activity {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
                 chosenDocuments = null;
+                if (incomingShare!=null && incomingShare.id.equals(armedShare) && incomingShare.documents.length>0) {
+                    armedShare=null;
+                    chosenDocuments=incomingShare.documents;
+                    incomingShare=null;
+                    shareOwner=null;
+                    fileCallback=null;
+                    callback.onReceiveValue(chosenDocuments);
+                    return true;
+                }
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
                 pick.setType("*/*");
@@ -281,8 +297,27 @@ public final class MainActivity extends Activity {
         return null;
     }
 
+    private void receiveShare(Intent intent) {
+        if (incomingShare!=null) {
+            message("已有一批分享待接收，请先处理");
+            return;
+        }
+        shareOwner=null;
+        incomingShare=IncomingShare.read(intent,getPackageName());
+        if (incomingShare==null) {
+            message("暂无法读取这批资料。可尝试分批分享，或在工作簿中选择原文件。");
+        } else if (web!=null && isWorkbookPage(web.getUrl())) {
+            web.evaluateJavascript("window.dispatchEvent(new Event('palm-work-incoming-share'))",null);
+        }
+    }
+
     @Override protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (IncomingShare.accepts(intent)) {
+            receiveShare(intent);
+            if (web!=null&&!isWorkbookPage(web.getUrl())) web.loadUrl(HOME);
+            return;
+        }
         String notice = noticeUrl(intent);
         if (notice != null && web != null) web.loadUrl(notice);
     }
@@ -411,7 +446,30 @@ public final class MainActivity extends Activity {
             JSONObject data=new JSONObject(raw);
             JSONObject answer=new JSONObject().put("serial",data.optInt("serial"));
             String command=data.optString("command");
-            if ("partner-notice".equals(command)) {
+            if ("inbox-share".equals(command)) {
+                String operation=data.optString("operation");
+                String id=data.optString("id");
+                String owner=data.optString("owner");
+                if (incomingShare!=null && owner.matches("[a-zA-Z0-9_-]{1,48}") &&
+                        (shareOwner==null || owner.equals(shareOwner))) {
+                    if ("status".equals(operation)) {
+                        shareOwner=owner;
+                        answer.put("share",new JSONObject().put("id",incomingShare.id)
+                            .put("text",incomingShare.text).put("count",incomingShare.documents.length));
+                    } else if ("logout".equals(operation) || "clear".equals(operation) && incomingShare.id.equals(id)) {
+                        incomingShare=null;
+                        armedShare=null;
+                        shareOwner=null;
+                    } else if (incomingShare.id.equals(id)) {
+                        if ("arm".equals(operation)) {
+                            armedShare=id;
+                            answer.put("armed",true);
+                        } else if ("disarm".equals(operation) && id.equals(armedShare)) {
+                            armedShare=null;
+                        }
+                    }
+                }
+            } else if ("partner-notice".equals(command)) {
                 String owner = data.optString("owner");
                 String operation = data.optString("operation");
                 if (operation.equals("logout")) {
@@ -579,6 +637,10 @@ public final class MainActivity extends Activity {
 
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
+        if (incomingShare!=null) {
+            state.putBundle("inbox_share",incomingShare.save());
+            state.putString("inbox_owner",shareOwner);
+        }
         if (web != null) web.saveState(state);
     }
     @Override protected void onPause() {

@@ -127,7 +127,7 @@
     <main id="materials-workspace" class="workspace" hidden>
       <header class="materials-heading" data-enter>
         <h1 id="materials-title" tabindex="-1">资料</h1>
-        <div class="heading-actions"><button class="primary" id="material-add" type="button">＋ 新增资料</button><button id="material-review-open" class="primary" type="button" hidden>生成回顾提纲</button></div>
+        <div class="heading-actions"><button id="material-inbox-open" class="quiet outline" type="button">资料收件箱</button><button class="primary" id="material-add" type="button">＋ 新增资料</button><button id="material-review-open" class="primary" type="button" hidden>生成回顾提纲</button></div>
       </header>
       <div id="material-review-controls" hidden>
         <div class="material-views period-tabs" role="group" aria-label="回顾视图">
@@ -238,7 +238,7 @@
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.11.0 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.12.0 · 日期按北京时间</p>
     </main>
   </div>
   <dialog id="partner-update-dialog" aria-labelledby="partner-update-title">
@@ -360,6 +360,32 @@
     <p id="material-review-status" role="status"></p>
     <div class="form-actions"><button id="material-review-copy" class="primary" type="button" disabled>复制提纲</button></div>
   </dialog>
+  <dialog id="material-inbox-dialog" class="manuscript-dialog" aria-labelledby="inbox-title">
+    <div class="dialog-heading"><h2 id="inbox-title">资料收件箱</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <div class="inbox-toolbar">
+      <p class="muted">先收资料，稍后补日期、归项目。</p>
+      <button id="inbox-add" class="primary" type="button">＋ 收资料</button>
+    </div>
+    <button id="inbox-share-pending" class="quiet outline" type="button" hidden>接收其他应用分享的资料</button>
+    <p id="inbox-status" class="muted small" role="status"></p>
+    <div id="inbox-transfers" class="inbox-transfer-list"></div>
+    <form id="inbox-organize">
+      <label id="inbox-select-all-field" class="check-label" hidden><input id="inbox-select-all" type="checkbox">全选本页</label>
+      <div id="inbox-list" class="inbox-list"></div>
+      <div id="inbox-bulk" class="inbox-bulk" hidden>
+        <strong id="inbox-selected"></strong>
+        <div class="form-row">
+          <label>归入项目<input id="inbox-project" list="inbox-projects" maxlength="80" required><datalist id="inbox-projects"></datalist></label>
+          <label>统一工作日期<input id="inbox-date" type="date" min="1000-01-01" max="9999-12-31"><small>留空保留各条日期</small></label>
+        </div>
+        <label id="inbox-task-field" hidden>关联工作事项<select id="inbox-task"><option value="">暂不关联</option></select></label>
+        <button id="inbox-save" type="submit" class="quiet outline">归入项目</button>
+      </div>
+    </form>
+    <div id="inbox-pages" class="button-row" hidden>
+      <button id="inbox-prev" class="quiet" type="button">上一页</button><button id="inbox-next" class="quiet" type="button">下一页</button>
+    </div>
+  </dialog>
   <dialog id="material-detail-dialog" aria-labelledby="material-detail-title">
     <div class="dialog-heading"><h2 id="material-detail-title">资料详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     <div id="material-detail-body"></div>
@@ -402,9 +428,18 @@
         <p id="material-transfer-status" role="status"></p><progress id="material-transfer-meter" aria-label="当前附件进度" max="100"></progress>
         <button id="material-transfer-minimize" class="quiet outline" type="button" hidden>返回上传中心</button>
       </section>
-      <label>事项标题<input id="material-title" maxlength="160" required></label>
+      <label><span id="material-title-label">事项标题</span><input id="material-title" maxlength="160" required></label>
+      <div id="material-quick" hidden>
+        <p class="muted small">先收进收件箱，整理时再补工作日期、项目和关联事项。</p>
+        <p id="material-share-summary" class="muted small" hidden></p>
+        <div class="button-row">
+          <button id="material-share-attach" class="quiet outline" type="button" hidden>接收分享附件</button>
+          <button id="material-share-discard" class="quiet" type="button" hidden>取消接收</button>
+        </div>
+        <label>收件说明<textarea id="material-quick-note" rows="2" maxlength="4000" placeholder="可粘贴分享的说明"></textarea></label>
+      </div>
       <p id="material-upload-target" class="upload-target muted" aria-live="polite"></p>
-      <label class="material-file-pick">
+      <label id="material-file-pick" class="material-file-pick">
         <input id="material-files" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.mp4,.m4v,.mov,.webm,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.amr">
         <span class="file-pick-button">＋ 选择照片、视频、音频或文档</span>
         <small id="material-upload-limit">可一次选择多份附件，系统自动分批上传。</small>
@@ -419,12 +454,14 @@
         <label>飞书原件链接<input id="material-drive-url" type="url" maxlength="2048" placeholder="https://…feishu.cn/…" autocomplete="off"></label>
       </details>
       <label id="material-cover-field" hidden>代表照片<select id="material-cover"></select></label>
+      <div id="material-organization">
       <div class="form-row">
         <label>工作日期<input id="material-date" type="date" min="1000-01-01" max="9999-12-31" required></label>
         <label>项目<input id="material-project" maxlength="80" list="material-projects" placeholder="例如 安全与培训"><datalist id="material-projects"></datalist><small>用于把同类资料归组，可跨多个事项。</small></label>
       </div>
       <label>关联工作事项<select id="material-task"><option value="">暂不关联</option></select><small>连接这份资料对应的那一条具体事项。</small></label>
       <label>成果说明<textarea id="material-outcome" rows="3" maxlength="4000" placeholder="记录已经完成的工作和结果"></textarea></label>
+      </div>
 
       <div class="form-actions"><button id="material-delete" type="button" class="quiet danger" hidden>删除该条资料</button><button id="material-discard-transfer" type="button" class="quiet" hidden>结束这次上传</button><button id="material-save" type="submit" class="primary">保存资料</button></div>
     </form>

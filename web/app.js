@@ -252,6 +252,7 @@ async function enter(change=false){mustChange=change;$('#login-view').hidden=tru
     }
   }
   void syncAndroidNotice();
+  void materials.checkShare();
 }
 const authTabs = ['login', 'register'].map(name => $('#auth-' + name + '-tab'));
 const authCopy = {

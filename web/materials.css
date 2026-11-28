@@ -185,3 +185,20 @@ audio.material-original { width:100%; }
 #material-upload-toggle::after { content: '⌄'; font-size: 1.15rem; }
 #material-upload-toggle[aria-expanded="true"]::after { transform: rotate(180deg); }
 #material-upload-content { padding-top: 8px; }
+
+.inbox-toolbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.inbox-toolbar p, .inbox-bulk label { margin: 0; }
+.inbox-toolbar .primary { flex: 0 0 auto; width: auto; }
+.inbox-list { display: grid; gap: 7px; margin: 12px 0; }
+.inbox-row { display: grid; grid-template-columns: auto minmax(0,1fr) auto; align-items: center; gap: 9px; padding: 8px 7px; border-bottom: 1px solid var(--rule); }
+.inbox-row input { flex: none; width: 17px; min-height: 17px; height: 17px; margin: 0; accent-color: var(--accent); }
+.inbox-row label { margin: 0; display: flex; min-width: 0; overflow-wrap: anywhere; }
+.inbox-row p { margin: 2px 0 0; }
+.inbox-transfer-list > div { background: #ecf3e9; border: 1px solid var(--rule); border-radius: 9px; padding: 8px 11px; margin: 7px 0; }
+.inbox-transfer-list p { margin: 0; overflow-wrap: anywhere; }
+.inbox-bulk { border: 1px solid var(--rule); border-radius: 10px; padding: 12px; background: #f6f8f1; }
+.inbox-bulk > * + * { margin-top: 8px; }
+#inbox-pages { justify-content: space-between; }
+#material-quick p { margin: 6px 0; }
+
+.inbox-row label > span { font-weight: 400; }

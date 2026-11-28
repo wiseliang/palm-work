@@ -111,6 +111,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     library.hidden=!view;
     $('materials-title').textContent=reviewing?'回顾':'资料';
     $('material-add').hidden=reviewing;
+    $('material-inbox-open').hidden=reviewing;
     $('material-review-controls').hidden=!reviewing;
     $('material-recent').hidden=reviewing;
     clearTimeout(backgroundTimer);
@@ -122,6 +123,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     refresh();
     if (!reviewing) {
       renderResumeButton();
+      void refreshInboxBadge();
       void refreshBackground();
       void refreshDeviceUpload();
       return;
@@ -1570,9 +1572,11 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   };
 
   minimize.onclick = () => {
+    const inInbox=readDraft()?.metadata.inbox;
     dialog.close();
     showLibrary();
-    expand('material-upload-toggle','material-upload-content',true);
+    if (inInbox) openInbox();
+    else expand('material-upload-toggle','material-upload-content',true);
   };
   $('material-device-details').ontoggle = event => {
     if (event.currentTarget.open) void refreshDeviceUpload();
@@ -1727,6 +1731,10 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       if (owner !== account() || request !== editorRevision || dialog.open) return;
       openEditor(item);
       resumeMode = true;
+      if (draft.metadata.inbox) {
+        $('material-organization').hidden=true;
+        $('material-quick').hidden=true;
+      }
       $('material-title').value = draft.metadata.title;
       $('material-date').value = draft.metadata.occurred;
       $('material-project').value = draft.metadata.project;
@@ -1951,6 +1959,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       writeDraft(owner,null);
       dialog.close();
       showLibrary();
+      if (draft.metadata.inbox) openInbox();
       notify('已交给服务器。可离开应用，稍后查看保存进度。');
     } catch (err) {
       if (request!==editorRevision || !dialog.open) return;
@@ -1966,9 +1975,311 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     }
   }
 
+  const inboxDialog=$('material-inbox-dialog');
+  let inboxPage=1, inboxTimer, inboxRevision=0, inboxSignature='';
+  const inboxSelected=new Map();
+  let inboxPageItems=[];
+  let quickCapture=false, shareDraft=null, promptedShare=null, shareRevision=0;
+  const androidInbox=Boolean(androidVersion && (+androidVersion[1]>1||+androidVersion[1]===1&&+androidVersion[2]>=12));
+
+  function inboxBadge(total) {
+    $('material-inbox-open').textContent=total?'资料收件箱 · '+total:'资料收件箱';
+  }
+
+  async function refreshInboxBadge() {
+    const owner=account();
+    try {
+      const {total}=await api('materials/inbox?summary=1');
+      if (owner===account()) inboxBadge(total);
+    } catch {}
+  }
+
+  function updateInboxSelection() {
+    const count=inboxSelected.size;
+    $('inbox-bulk').hidden=!count;
+    $('inbox-selected').textContent='已选 '+count+' 条';
+    $('inbox-task-field').hidden=count!==1;
+    const all=$('inbox-select-all');
+    all.checked=count>0&&count===inboxPageItems.length;
+    all.indeterminate=count>0&&count<inboxPageItems.length;
+    if (count!==1) $('inbox-task').value='';
+  }
+
+  function showInboxDetails(id) {
+    const owner=account();
+    api('materials/record/'+encodeURIComponent(id)).then(({record:item})=>{
+      if (owner!==account()||!inboxDialog.open) return;
+      inboxDialog.close();
+      showDetails(item);
+    }).catch(error=>{if (account()===owner&&inboxDialog.open) $('inbox-status').textContent=error.message;});
+  }
+
+  function inboxRecordStatus(item) {
+    if (item.backup.paused) return '飞书备份待重试';
+    if (item.backup.pending) return '正在存入飞书';
+    if (item.files.cloud) return '已存入飞书';
+    if (item.files.count) return '已存入工作簿';
+    if (item.links) return '已登记飞书链接';
+    return '已收件';
+  }
+
+  function renderInbox(data,draft) {
+    const {total,records,jobs,projects}=data;
+    inboxBadge(total);
+    const status=$('inbox-status');
+    status.textContent=total?'共 '+total+' 条待整理资料':draft||jobs.length?'上传批次在下方显示':'收件箱暂时没有待整理资料';
+    const projectsList=$('inbox-projects');
+    projectsList.replaceChildren(...projects.map(project=>option(project,project)));
+    const rows=$('inbox-list');
+    const transfers=$('inbox-transfers');
+    inboxPageItems=records;
+    $('inbox-select-all-field').hidden=records.length<2;
+    const present=new Set(records.map(item=>item.id));
+    for (const id of inboxSelected.keys()) if (!present.has(id)) inboxSelected.delete(id);
+    const controls=(caption,fn)=>{
+      const button=node('button',caption,'quiet outline');
+      button.type='button';
+      button.onclick=()=>fn(button);
+      return button;
+    };
+    transfers.replaceChildren();
+    if (draft) {
+      const entry=node('div');
+      entry.append(node('strong',draft.metadata.title),node('p',
+        '待上传 · 已收齐 '+stagedCount(draft)+' / '+draft.files.length+' 份','muted small'),
+        controls('查看上传进度',()=>{
+          inboxDialog.close();
+          if (!library.hidden) {
+            expand('material-upload-toggle','material-upload-content',true);
+            $('material-uploads').scrollIntoView({block:'nearest'});
+          }
+        }));
+      transfers.append(entry);
+    }
+    function retry(job,button) {
+      button.disabled=true;
+      return api('materials/transfer-queue/'+encodeURIComponent(job.id),{method:'POST',body:{}})
+        .then(()=>refreshInbox()).catch(error=>{$('inbox-status').textContent=error.message;})
+        .finally(()=>{button.disabled=false;});
+    }
+    for (const job of jobs.filter(item=>!present.has(item.record_id))) {
+      const entry=node('div');
+      entry.append(node('strong',job.title),
+        node('p',(job.state==='failed'?'飞书备份待重试':'正在存入飞书')+' · '+job.processed+' / '+job.total+' 份','muted small'));
+      if (job.state==='failed') {
+        if (job.error) entry.append(node('p',job.error,'small muted'));
+        entry.append(controls('重试备份',button=>retry(job,button)));
+      }
+      transfers.append(entry);
+    }
+    rows.replaceChildren();
+    for (const item of records) {
+      const row=node('div','','inbox-row');
+      const checkbox=node('input');
+      checkbox.type='checkbox';
+      checkbox.id='inbox-select-'+item.id;
+      checkbox.checked=inboxSelected.has(item.id);
+      checkbox.onchange=()=>{
+        if (checkbox.checked) inboxSelected.set(item.id,item.tag);
+        else inboxSelected.delete(item.id);
+        updateInboxSelection();
+      };
+      const label=node('label');
+      label.htmlFor=checkbox.id;
+      label.append(node('strong',item.title),node('span',
+        item.occurred+' · '+inboxRecordStatus(item)+(item.files.count?' · '+item.files.count+' 份附件':''),'muted small'));
+      const failed=jobs.find(job=>job.record_id===item.id&&job.state==='failed');
+      const actions=node('div','','button-row');
+      actions.append(controls('查看',()=>showInboxDetails(item.id)));
+      if (failed) actions.append(controls('重试',button=>retry(failed,button)));
+      row.append(checkbox,label,actions);
+      rows.append(row);
+    }
+    $('inbox-pages').hidden=total<=30;
+    $('inbox-prev').disabled=inboxPage===1;
+    $('inbox-next').disabled=inboxPage*30>=total;
+    updateInboxSelection();
+  }
+
+  async function refreshInbox() {
+    clearTimeout(inboxTimer);
+    const owner=account();
+    const cursor=++inboxRevision;
+    try {
+      const data=await api('materials/inbox?'+new URLSearchParams({page:inboxPage}));
+      if (cursor!==inboxRevision||owner!==account()||!inboxDialog.open) return;
+      if (inboxPage>1&&!data.records.length) {
+        inboxPage=Math.max(1,Math.ceil(data.total/30));
+        return refreshInbox();
+      }
+      const rawDraft=readDraft(owner);
+      const draft=rawDraft?.metadata.inbox?rawDraft:null;
+      const signature=JSON.stringify([data,draft&&[draft.queueId,stagedCount(draft)]]);
+      if (inboxSignature!==signature) {
+        inboxSignature=signature;
+        renderInbox(data,draft);
+      }
+    } catch(error) {
+      if (cursor===inboxRevision&&inboxDialog.open) $('inbox-status').textContent=error.message;
+    } finally {
+      if (cursor===inboxRevision&&inboxDialog.open) inboxTimer=setTimeout(refreshInbox,4000);
+    }
+  }
+
+  function openInbox() {
+    if (inboxDialog.open) {void refreshInbox();return;}
+    inboxPage=1;
+    inboxSignature='';
+    inboxSelected.clear();
+    inboxPageItems=[];
+    $('inbox-select-all-field').hidden=true;
+    $('inbox-organize').reset();
+    $('inbox-list').replaceChildren();
+    $('inbox-transfers').replaceChildren();
+    $('inbox-status').textContent='正在读取收件箱…';
+    $('inbox-pages').hidden=true;
+    updateInboxSelection();
+    openDialog('#material-inbox-dialog');
+    const owner=account();
+    void refreshInbox();
+    if (androidInbox) void checkShare();
+    api('v1/tasks?status=all').then(({tasks})=>{
+      if (owner!==account()||!inboxDialog.open) return;
+      $('inbox-task').replaceChildren(option('暂不关联',''),...tasks.map(task=>option(task.planned_date+' · '+task.title,task.id)));
+    }).catch(()=>{});
+  }
+
+  $('inbox-select-all').onchange=event=>{
+    inboxSelected.clear();
+    if (event.currentTarget.checked) for (const item of inboxPageItems) inboxSelected.set(item.id,item.tag);
+    for (const box of $('inbox-list').querySelectorAll('input[type=checkbox]')) box.checked=event.currentTarget.checked;
+    updateInboxSelection();
+  };
+  $('material-inbox-open').onclick=openInbox;
+  $('inbox-add').onclick=()=>{
+    inboxDialog.close();
+    openEditor(null,null,{inbox:true});
+  };
+  for (const [key,offset] of [['inbox-prev',-1],['inbox-next',1]]) {
+    $(key).onclick=()=>{inboxSelected.clear();updateInboxSelection();inboxPage+=offset;void refreshInbox();};
+  }
+  inboxDialog.addEventListener('close',()=>{
+    if (inboxDialog.open) return;
+    clearTimeout(inboxTimer);
+    inboxRevision++;
+    inboxSelected.clear();
+    $('inbox-list').replaceChildren();
+    $('inbox-transfers').replaceChildren();
+    $('inbox-task').replaceChildren(option('暂不关联',''));
+  });
+  $('inbox-organize').onsubmit=async event=>{
+    event.preventDefault();
+    const owner=account();
+    const button=$('inbox-save');
+    button.disabled=true;
+    try {
+      const items=[...inboxSelected].map(([id,tag])=>({id,tag}));
+      const {organized}=await api('materials/inbox/organize',{method:'POST',body:{
+        items,project:$('inbox-project').value,occurred:$('inbox-date').value,
+        task_id:items.length===1?$('inbox-task').value:''
+      }});
+      if (owner!==account()||!inboxDialog.open) return;
+      inboxSelected.clear();
+      updateInboxSelection();
+      notify('已归入项目 · '+organized+' 条资料');
+      void refreshInbox();
+      void refresh();
+    } catch(error) {
+      if (owner===account()&&inboxDialog.open) $('inbox-status').textContent=error.message;
+    } finally {button.disabled=false;}
+  };
+
+  function findSharedDrive(text) {
+    for (const part of text.split(/\s+/u)) {
+      let url;
+      try {url=new URL(part);}catch {continue;}
+      if (url.protocol==='https:'&&/(^|\.)feishu\.cn$/i.test(url.hostname)&&
+        /^\/(?:drive\/)?(?:folder|file|doc|docx|sheets|sheet|base|slides|mindnote)\/[a-zA-Z0-9_-]{8,128}\/?$/.test(url.pathname)) return part;
+    }
+    return '';
+  }
+
+  async function checkShare(force=false) {
+    const owner=account();
+    if (!androidInbox||!owner) return false;
+    const cursor=++shareRevision;
+    try {
+      const {share}=await nativeRequest('inbox-share',{operation:'status',owner})??{};
+      if (cursor!==shareRevision||owner!==account()) return false;
+      $('inbox-share-pending').hidden=!share;
+      if (!share||share.id===shareDraft?.id) return false;
+      if (force&&inboxDialog.open) inboxDialog.close();
+      if (document.querySelector('dialog[open]')) {
+        if (force||promptedShare!==share.id) {
+          promptedShare=share.id;
+          notify('有来自其他应用的资料待接收',()=>checkShare(true),'查看分享');
+        }
+        return true;
+      }
+      showLibrary();
+      openEditor(null,null,{inbox:true,share});
+      return true;
+    } catch {return false;}
+  }
+
+  function configureSharedEditor(share) {
+    const owner=account();
+    const request=editorRevision;
+    const status=$('material-share-summary');
+    const attach=$('material-share-attach');
+    const discardShare=$('material-share-discard');
+    status.hidden=!share;
+    attach.hidden=!share?.count;
+    discardShare.hidden=!share;
+    $('material-file-pick').hidden=Boolean(share?.count);
+    if (!share) return;
+    const link=findSharedDrive(share.text);
+    $('material-quick-note').value=share.text===link?'':share.text.slice(0,4000);
+    if (link) {
+      driveURL.value=link;
+      driveEntry.open=true;
+    }
+    $('material-title').value=link?'飞书资料':share.text.split(/\r?\n/)[0].slice(0,160)||'新收资料';
+    status.textContent=share.count?'待接收 '+share.count+' 份分享附件':'已收到分享内容，确认后收进收件箱。';
+    discardShare.onclick=async()=>{
+      if (account()!==owner||editorRevision!==request) return;
+      await nativeRequest('inbox-share',{operation:'clear',id:share.id,owner}).catch(()=>{});
+      if (account()===owner&&editorRevision===request&&dialog.open) {
+        dialog.close();
+        openInbox();
+      }
+    };
+    if (share.count) {
+      attach.disabled=true;
+      attach.onclick=()=>picker.click();
+      nativeRequest('inbox-share',{operation:'arm',id:share.id,owner}).then(state=>{
+        if (editorRevision!==request||account()!==owner||!dialog.open) return;
+        attach.disabled=!state?.armed;
+        if (!state?.armed) status.textContent='分享附件暂时无法读取。可返回原应用重新分享。';
+      }).catch(()=>{
+        if (editorRevision===request&&account()===owner) status.textContent='暂无法连接 Android 分享入口。';
+      });
+    }
+  }
+
+  $('inbox-share-pending').onclick=()=>checkShare(true);
+  window.addEventListener('palm-work-incoming-share',()=>checkShare());
+  window.addEventListener('palm-work-native-ready',()=>checkShare());
+
   function finishSave(savedRecord, skipped = 0) {
     uploadAttempt = null;
+    if (savedRecord.inbox&&shareDraft) void nativeRequest('inbox-share',{operation:'clear',id:shareDraft.id,owner:account()}).catch(()=>{});
     dialog.close();
+    if (savedRecord.inbox) {
+      openInbox();
+      notify('已收进资料收件箱');
+      return;
+    }
     notify((savedRecord.files.some(file=>file.storage==='feishu')?'资料已保存，飞书附件可下载':'资料已保存到服务器')+(skipped?'，已跳过 '+skipped+' 份重复文件':''));
     if (!library.hidden) {
       preferredYears([...yearFilter.options].map(entry=>entry.value),savedRecord.occurred.slice(0,4));
@@ -1982,7 +2293,9 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     }
   }
 
-  function openEditor(item = null, task = null) {
+  function openEditor(item = null, task = null, options = {}) {
+    quickCapture=Boolean(options.inbox||item?.inbox);
+    shareDraft=options.share??null;
     uploadAttempt = null;
     resumeMode = false;
     discard.hidden = true;
@@ -1990,7 +2303,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     transferPanel.hidden = true;
     minimize.hidden = true;
     $('material-upload-target').textContent = '';
-    $('material-save').textContent = '保存资料';
+    $('material-save').textContent = quickCapture?'收进资料收件箱':'保存资料';
     limits = defaultLimits;
     $('material-upload-limit').textContent = uploadLimitHint();
     const request = ++editorRevision;
@@ -1999,8 +2312,13 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     form.reset();
     driveEntry.open = false;
     error.textContent = '';
-    $('material-dialog-title').textContent = item ? '编辑资料' : '新增资料';
-    $('material-title').value = item?.title ?? task?.title?.slice(0, 160) ?? '';
+    $('material-dialog-title').textContent = item ? '编辑资料' : quickCapture?'收资料':'新增资料';
+    $('material-title-label').textContent=quickCapture?'资料标题':'事项标题';
+    $('material-title').value = item?.title ?? task?.title?.slice(0, 160) ?? (quickCapture?'新收资料':'');
+    $('material-quick').hidden=!quickCapture;
+    $('material-organization').hidden=quickCapture;
+    $('material-quick-note').value=item?.outcome??'';
+    configureSharedEditor(shareDraft);
     $('material-date').value = item?.occurred ?? (task?.completed_at
       ? new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'}).format(new Date(task.completed_at))
       : nowDate());
@@ -2048,6 +2366,29 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     const request = editorRevision;
     const files = [...picker.files];
     const link = driveURL.value.trim();
+    const inbox=quickCapture;
+    const note=inbox?$('material-quick-note').value.trim():$('material-outcome').value.trim();
+    if (!resumeMode&&inbox&&shareDraft?.count&&!files.length) {
+      error.textContent='请先接收分享附件，再收进收件箱。';
+      return;
+    }
+    if (!resumeMode&&inbox) {
+      const enabled=new Set(picker.accept.toLowerCase().split(','));
+      const invalid=files.find(file=>!enabled.has(file.name.slice(file.name.lastIndexOf('.')).toLowerCase()));
+      if (invalid) {
+        error.textContent='「'+invalid.name+'」格式暂不支持。可清空附件后重新选择，或先存到飞书再登记链接。';
+        return;
+      }
+    }
+    if (!resumeMode&&inbox&&!record&&!files.length&&!link&&!note) {
+      error.textContent='请至少选择附件、填写说明或粘贴飞书链接。';
+      return;
+    }
+    if (inbox&&files.length&&limits===defaultLimits) {
+      try {limits={...defaultLimits,...await api('materials/upload-limits')};}
+      catch (issue) {if (request===editorRevision) error.textContent=issue.message;return;}
+      if (request!==editorRevision||!dialog.open) return;
+    }
     if (!resumeMode && link) {
       let url;
       try {url = new URL(link);} catch {}
@@ -2061,8 +2402,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     }
     const metadata = {
       title: $('material-title').value.trim(), occurred: $('material-date').value,
-      project: $('material-project').value.trim(), outcome: $('material-outcome').value.trim(),
-      task_id: taskSelect.value, representative: representative.value, ...(link?{drive_url:link}:{})
+      project: inbox?'':$('material-project').value.trim(), outcome: note,
+      task_id: inbox?'':taskSelect.value, representative: representative.value, ...(link?{drive_url:link}:{}), ...(inbox?{inbox:true}:{})
     };
     if (resumeMode) return submitTransfer(account(),metadata,files);
     const canResume=limits.canResume && globalThis.crypto?.subtle && globalThis.crypto?.randomUUID;
@@ -2117,7 +2458,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         attempt.next++;
       }
       finishSave(record,attempt.skipped);
-      if (link) showDetails(record);
+      if (link&&!inbox) showDetails(record);
     } catch (err) {
       if (request !== editorRevision || !dialog.open) return;
       const retry = files.length && (!err.status || err.status === 429 || err.status >= 500);
@@ -2149,6 +2490,10 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     finally { $('material-delete').disabled = false; }
   };
   dialog.addEventListener('close', () => {
+    if (dialog.open) return;
+    if (shareDraft) void nativeRequest('inbox-share',{operation:'disarm',id:shareDraft.id,owner:account()}).catch(()=>{});
+    shareDraft=null;
+    quickCapture=false;
     editorRevision++;
     if ((uploadAttempt?.saved || resumeMode) && !library.hidden) refresh();
     resumeMode = false;
@@ -2170,12 +2515,22 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   };
   picker.onchange = () => {
     error.textContent = '';
+    if (quickCapture&&picker.files.length&&$('material-title').value==='新收资料') {
+      $('material-title').value=picker.files[0].name.replace(/\.[^.]+$/,'').slice(0,160)||'新收资料';
+    }
+    if (shareDraft&&picker.files.length) {
+      $('material-share-attach').hidden=true;
+      $('material-file-pick').hidden=false;
+      $('material-share-summary').textContent='已接收 '+picker.files.length+' 份分享附件。';
+      $('inbox-share-pending').hidden=true;
+      shareDraft={...shareDraft,count:0};
+    }
     const count = selectionFeedback();
     if (resumeMode) return;
     uploadAttempt = null;
     selectCover();
     showSelection();
-    saveButton.textContent = count ? '开始上传 · '+count+' 份' : '保存资料';
+    saveButton.textContent = count ? '开始上传 · '+count+' 份' : quickCapture?'收进资料收件箱':'保存资料';
   };
   $('material-title').addEventListener('input',selectionFeedback);
   $('material-add').onclick = () => openEditor();
@@ -2200,7 +2555,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   $('material-next').onclick = () => { page++; refresh(); };
   preferredYears([], nowDate().slice(0, 4));
   return {
-    setView,
+    setView,checkShare,
     async openLink(id) {
       const {record}=await api('materials/record/'+encodeURIComponent(id));
       showDetails(record);
@@ -2218,6 +2573,13 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       else openEditor(null, task);
     },
     reset() {
+      const owner=account();
+      if (androidInbox&&owner) void nativeRequest('inbox-share',{operation:'logout',owner}).catch(()=>{});
+      shareRevision++;
+      promptedShare=null;
+      $('inbox-share-pending').hidden=true;
+      inboxBadge(0);
+      if (inboxDialog.open) inboxDialog.close();
       setView(null);
       savedViews.clear();
       expand('material-upload-toggle','material-upload-content',false);

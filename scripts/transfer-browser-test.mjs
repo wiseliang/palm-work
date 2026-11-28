@@ -249,7 +249,8 @@ try {
   const wrongBytes = await first.request.post(url+'/api/materials/transfers/'+fakeId+'/commit',{data:{metadata:{}}});
   assert.equal(wrongBytes.status(),422);
   assert.equal(files.size,2);
-  await page.locator('#material-add').click();
+  await page.locator('#material-inbox-open').click();
+  await page.locator('#inbox-add').click();
   await page.getByText(/飞书私有目录/).waitFor();
   const photos = Array.from({length:77},(_,index)=>({
     name:'现场照片-'+(index+1)+'.png',
@@ -257,15 +258,22 @@ try {
     buffer:Buffer.concat([Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jPbkAAAAASUVORK5CYII=','base64'),Buffer.from([index])])
   }));
   await page.locator('#material-files').setInputFiles(photos);
-  await page.locator('#material-picked-summary').getByText(/已选 77 张照片.*填写事项标题/).waitFor();
+  await page.locator('#material-picked-summary').getByText(/已选 77 张照片/).waitFor();
   await page.locator('#material-title').fill('77 张现场照片');
   await page.getByText('关联飞书原件',{exact:true}).click();
   await page.getByLabel('飞书原件链接',{exact:true}).fill('https://workshop.feishu.cn/drive/folder/fldcSitePhotos');
   await page.locator('#material-picked-summary').getByText('已选 77 张照片 · 点「开始上传」提交。',{exact:true}).waitFor();
   await page.getByRole('button',{name:'开始上传 · 77 份'}).click();
+  await page.locator('#inbox-list').getByText(/已存入飞书.*77 份附件/).waitFor({timeout:60000});
+  assert.equal((await (await first.request.get(url+'/api/materials?'+new URLSearchParams({q:'77 张现场照片'}))).json()).total,0);
+  await page.locator('#inbox-list input[type=checkbox]').check();
+  await page.locator('#inbox-project').fill('现场巡检');
+  await page.locator('#inbox-save').click();
+  await page.locator('#inbox-status').getByText(/暂时没有/).waitFor();
+  await page.locator('#material-inbox-dialog [data-close]').click();
   await showUploadCenter(page);
-  await page.locator('#material-background-status').getByText(/保存完成 · 77\/77 份/).waitFor({timeout:45000});
-  const proof = (await (await first.request.get(url+'/api/materials?q=77')).json()).records[0];
+  await page.locator('#material-background-status').getByText(/保存完成 · 77\/77 份/).waitFor();
+  const proof = (await (await first.request.get(url+'/api/materials?'+new URLSearchParams({q:'77 张现场照片'}))).json()).records[0];
   assert.equal(proof.files.length,77);
   const {links:queuedLinks}=await (await first.request.get(url+'/api/materials/record/'+proof.id+'/drive-links')).json();
   assert.deepEqual(queuedLinks.map(link=>link.url),['https://workshop.feishu.cn/drive/folder/fldcSitePhotos']);

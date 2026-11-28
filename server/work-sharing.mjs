@@ -35,6 +35,9 @@ export function installWorkSharing(app, db, publicUrl) {
     );
     CREATE INDEX IF NOT EXISTS work_partner_events_user ON work_partner_events(user_id,id DESC);
   `);
+  db.exec(`DROP TRIGGER IF EXISTS work_partner_event_material_records_INSERT;
+    DROP TRIGGER IF EXISTS work_partner_event_material_records_UPDATE;
+    DROP TRIGGER IF EXISTS work_partner_event_material_records_DELETE`);
   const time="CAST((julianday('now') - 2440587.5) * 86400000 AS INTEGER)";
   for (const [table,source,operation,alias,action,condition] of [
     ['tasks','task','INSERT','NEW',"'created'","NEW.status<>'deleted'"],
@@ -44,10 +47,10 @@ export function installWorkSharing(app, db, publicUrl) {
       WHEN NEW.kind='report' AND OLD.kind<>'report' THEN 'report' ELSE 'updated' END`,
       `OLD.status<>'deleted' AND (NEW.status<>OLD.status OR NEW.kind<>OLD.kind OR NEW.title<>OLD.title
         OR NEW.notes<>OLD.notes OR NEW.planned_date<>OLD.planned_date)`],
-    ['material_records','material','INSERT','NEW',"'created'",'1'],
-    ['material_records','material','UPDATE','NEW',"'updated'",
-      'NEW.title<>OLD.title OR NEW.project<>OLD.project OR NEW.outcome<>OLD.outcome OR NEW.occurred<>OLD.occurred'],
-    ['material_records','material','DELETE','OLD',"'removed'",'1']
+    ['material_records','material','INSERT','NEW',"'created'",'NEW.inbox=0'],
+    ['material_records','material','UPDATE','NEW',"CASE WHEN OLD.inbox=1 THEN 'created' ELSE 'updated' END",
+      'NEW.inbox=0 AND (OLD.inbox=1 OR NEW.title<>OLD.title OR NEW.project<>OLD.project OR NEW.outcome<>OLD.outcome OR NEW.occurred<>OLD.occurred)'],
+    ['material_records','material','DELETE','OLD',"'removed'",'OLD.inbox=0']
   ]) {
     db.exec(`CREATE TRIGGER IF NOT EXISTS work_partner_event_${table}_${operation}
       AFTER ${operation} ON ${table} WHEN (${condition}) AND EXISTS (
@@ -102,13 +105,13 @@ export function installWorkSharing(app, db, publicUrl) {
     CASE WHEN e.action='removed' THEN NULL WHEN e.source='task' THEN t.title ELSE m.title END AS title
     FROM work_partner_events e
     LEFT JOIN tasks t ON e.source='task' AND t.id=e.record_id AND t.user_id=e.user_id AND t.status<>'deleted'
-    LEFT JOIN material_records m ON e.source='material' AND m.id=e.record_id AND m.user_id=e.user_id
+    LEFT JOIN material_records m ON e.source='material' AND m.id=e.record_id AND m.user_id=e.user_id AND m.inbox=0
     WHERE e.user_id=? AND e.id>? ORDER BY e.id DESC LIMIT 12`);
   const latestTasks=db.prepare(`SELECT title,notes,planned_date AS date,kind,status
     FROM tasks WHERE user_id=? AND status IN ('active','archived')
     ORDER BY updated_at DESC,id LIMIT 4`);
   const latestMaterials=db.prepare(`SELECT title,project,outcome,occurred AS date
-    FROM material_records WHERE user_id=? ORDER BY updated_at DESC,id LIMIT 3`);
+    FROM material_records WHERE user_id=? AND inbox=0 ORDER BY updated_at DESC,id LIMIT 3`);
 
   const pendingCount=db.prepare('SELECT count(*) AS count FROM work_partners WHERE owner_id=? AND guest_id IS NOT NULL AND accepted_at IS NULL AND expires_at>?');
   app.get('/api/work-partners/notice',(req,res)=>{
@@ -125,7 +128,7 @@ export function installWorkSharing(app, db, publicUrl) {
   function sharedSource(source, id, user) {
     return source==='task'
       ? db.prepare("SELECT title,notes,planned_date AS date,kind,status FROM tasks WHERE id=? AND user_id=? AND status<>'deleted'").get(id,user)
-      : db.prepare('SELECT title,project,outcome,occurred AS date FROM material_records WHERE id=? AND user_id=?').get(id,user);
+      : db.prepare('SELECT title,project,outcome,occurred AS date FROM material_records WHERE id=? AND user_id=? AND inbox=0').get(id,user);
   }
   app.get('/api/work-partners/:id/source/:source/:record',(req,res)=>{
     const link=activePartner(req.params.id,req.user.id);
@@ -256,7 +259,7 @@ export function installWorkSharing(app, db, publicUrl) {
       AND t.archived_at < strftime('%Y-%m-%dT%H:%M:%fZ',r.end,'+16 hours')
     UNION ALL
     SELECT m.id,m.title,NULL,m.occurred,NULL,NULL,m.updated_at,'materials',m.project,m.outcome
-      FROM material_records m,range r WHERE m.user_id=r.owner AND m.occurred BETWEEN r.start AND r.end
+      FROM material_records m,range r WHERE m.user_id=r.owner AND m.inbox=0 AND m.occurred BETWEEN r.start AND r.end
   )`;
   const boardTotals=db.prepare(dashboardRows+' SELECT item_type,count(*) AS count FROM scoped GROUP BY item_type');
   const boardProjects=db.prepare(dashboardRows+` SELECT project,count(*) AS count FROM scoped WHERE item_type='materials'
@@ -277,7 +280,7 @@ export function installWorkSharing(app, db, publicUrl) {
         count(*) OVER (PARTITION BY item_type) AS total
       FROM scoped
       WHERE (? IS NULL OR project=? OR (item_type<>'materials' AND EXISTS (
-        SELECT 1 FROM material_records WHERE user_id=? AND task_id=scoped.id AND project=?
+        SELECT 1 FROM material_records WHERE user_id=? AND inbox=0 AND task_id=scoped.id AND project=?
       )))
     ) WHERE rank<=20 ORDER BY item_type,date DESC,rank`);
   const plainText=(value,limit)=>String(value??'').replace(/\s+/g,' ').trim().slice(0,limit);
@@ -353,7 +356,7 @@ export function installWorkSharing(app, db, publicUrl) {
           WHERE user_id=? AND status IN ('active','archived') AND planned_date BETWEEN ? AND ?
           ORDER BY planned_date DESC,created_at DESC,id LIMIT 31 OFFSET ?`).all(other,from,to,offset)
       : db.prepare(`SELECT title,project,outcome,occurred AS date FROM material_records
-          WHERE user_id=? AND occurred BETWEEN ? AND ?
+          WHERE user_id=? AND inbox=0 AND occurred BETWEEN ? AND ?
           ORDER BY occurred DESC,updated_at DESC,id LIMIT 31 OFFSET ?`).all(other,from,to,offset);
     res.json({rows:rows.slice(0,30),hasMore:rows.length>30});
   });

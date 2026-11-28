@@ -298,6 +298,10 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     CREATE INDEX IF NOT EXISTS material_jobs_record ON material_upload_jobs(user_id,result_id);
 
   `);
+  if (!db.prepare('PRAGMA table_info(material_records)').all().some(column=>column.name==='inbox')) {
+    db.exec('ALTER TABLE material_records ADD COLUMN inbox INTEGER NOT NULL DEFAULT 0');
+  }
+  db.exec('CREATE INDEX IF NOT EXISTS material_inbox_owner ON material_records(user_id,updated_at DESC) WHERE inbox=1');
   const columns = new Set(db.prepare('PRAGMA table_info(material_files)').all().map(column => column.name));
   for (const [name, definition] of [
     ['storage', "TEXT NOT NULL DEFAULT 'local'"],
@@ -314,7 +318,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     category:photoExts.includes(ext)?'photos':videoTypes.has(ext)?'video':audioTypes.has(ext)?'audio':'documents'
   });
   const organizationTag=record=>createHash('sha256').update(JSON.stringify([
-    record.id,record.title,record.project,record.occurred,record.outcome,record.task_id,record.representative
+    record.id,record.title,record.project,record.occurred,record.outcome,record.task_id,record.representative,...(record.inbox?[true]:[])
   ])).digest('hex');
   const withFiles = ({user_id, ...record}) => {
     const files=filesFor.all(record.id).map(publicFile);
@@ -351,7 +355,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     const project = field(query.project ?? '', '项目', 80);
     const keyword = field(query.q ?? '', '关键词', 100);
     const params = [user, range?.from??year+'-01-01', range?.to??year+'-12-31'];
-    let where = 'user_id=? AND occurred BETWEEN ? AND ?';
+    let where = 'user_id=? AND inbox=0 AND occurred BETWEEN ? AND ?';
     if (month) { where += ' AND substr(occurred,6,2)=?'; params.push(month); }
     if (project) { where += ' AND project=?'; params.push(project); }
     if (query.pending === '1') where += " AND project=''";
@@ -373,8 +377,8 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     if (!Number.isInteger(page) || page < 1 || page > 50) fail(400, '页码无效');
     const total = db.prepare('SELECT count(*) AS n FROM material_records WHERE ' + where).get(...params).n;
     const records = db.prepare('SELECT * FROM material_records WHERE ' + where + ' ORDER BY occurred DESC, updated_at DESC, id LIMIT 50 OFFSET ?').all(...params, (page - 1) * 50).map(withFiles);
-    const projects = db.prepare("SELECT DISTINCT project FROM material_records WHERE user_id=? AND occurred BETWEEN ? AND ? AND project<>'' ORDER BY project").all(req.user.id, year + '-01-01', year + '-12-31').map(row => row.project);
-    const years = db.prepare('SELECT DISTINCT substr(occurred,1,4) AS year FROM material_records WHERE user_id=? ORDER BY year DESC').all(req.user.id).map(row => row.year);
+    const projects = db.prepare("SELECT DISTINCT project FROM material_records WHERE user_id=? AND inbox=0 AND occurred BETWEEN ? AND ? AND project<>'' ORDER BY project").all(req.user.id, year + '-01-01', year + '-12-31').map(row => row.project);
+    const years = db.prepare('SELECT DISTINCT substr(occurred,1,4) AS year FROM material_records WHERE user_id=? AND inbox=0 ORDER BY year DESC').all(req.user.id).map(row => row.year);
     if (keyword) for (const record of records) record.textMatches=textSearch.matches(record.id,keyword);
     res.json({records, total, projects, years});
   });
@@ -500,7 +504,8 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     FROM material_files f JOIN material_text_sections t ON t.file_id=f.id WHERE f.record_id=?
   ) WHERE ?='' OR at>0 ORDER BY fileOrder,section LIMIT ? OFFSET ?`);
   app.get('/api/v1/review/:id',(req,res)=>{
-    const {id,title,project,occurred,outcome}=own(req.params.id,req.user.id);
+    const {id,title,project,occurred,outcome,inbox}=own(req.params.id,req.user.id);
+    if (inbox) fail(404,'找不到这条资料');
     const page=reviewPage(req.query.page,1000);
     const keyword=field(req.query.q??'','关键词',100);
     const evidence=reviewEvidence.all(keyword,id,keyword,reviewPageSize+1,(page-1)*reviewPageSize);
@@ -716,6 +721,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       const queueState=()=>transfer?.queueId&&req.params.id?queueOrganization.get(transfer.queueId):null;
       const appendOnly=()=>Boolean(req.params.id&&(transfer?.appendOnly||queueState()?.organization_changed));
       const title = field(data.title, '标题', 160, true);
+      const inbox=data.inbox===true;
       const project = field(data.project ?? '', '项目', 80);
       const outcome = field(data.outcome ?? '', '成果说明', 4000);
       const driveLink = data.drive_url == null || data.drive_url === ''
@@ -724,6 +730,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       const occurred = date(data.occurred);
       if (occurred < '1000-01-01') fail(400, '请选择有效工作日期');
       const taskId = data.task_id ? field(data.task_id, '关联事项', 50, true) : null;
+      if (inbox&&!req.params.id&&(taskId||project)) fail(400,'请在收件箱整理时填写项目或关联事项');
       if (taskId&&!appendOnly()) store.get(taskId,user);
       const requestedJob = transfer?.id ?? req.get('Idempotency-Key');
       const remoteUpload = Boolean(files.length && limits.storage === 'feishu');
@@ -738,7 +745,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       const fingerprint = createHash('sha256').update(JSON.stringify([
         req.params.id ?? null, title, project, outcome, occurred, taskId, data.version, data.representative,
         files.map(({name, size, sha256}) => [name, size, sha256]),
-        ...(driveLink ? [driveLink.url] : [])
+        ...(driveLink ? [driveLink.url] : []),...(inbox?[true]:[])
       ])).digest('hex');
       const job = jobId ? jobFor.get(user, jobId) : null;
       if (job && job.fingerprint !== fingerprint) fail(409, '上传作业内容已变更，请重新选择资料');
@@ -776,6 +783,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
           data.organization_tag===organizationTag(old);
         if (old&&!append&&!unchanged&&old.version!==data.version) fail(409,'资料已更新，请重新打开再编辑');
         if (old&&addDriveLink) driveLinks.checkLinkSpace(recordId,driveLink);
+        if (old?.inbox&&!append&&taskId) fail(400,'请在收件箱整理时关联事项');
         if (taskId&&!append) store.get(taskId,user);
         if (taskId&&!append&&db.prepare('SELECT id FROM material_records WHERE user_id=? AND task_id=? AND id<>?').get(user, taskId, recordId)) fail(409, '这项工作已有资料，请从事项详情打开');
         if (!old && db.prepare('SELECT count(*) AS n FROM material_records WHERE user_id=?').get(user).n >= 2500) fail(409, '本账号已达到资料记录上限');
@@ -867,8 +875,8 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
             db.prepare('UPDATE material_records SET task_id=?,occurred=?,title=?,project=?,outcome=?,representative=?,updated_at=?,version=version+1 WHERE id=?')
               .run(taskId,occurred,title,project,outcome,representative,updated,recordId);
             if (!files.length) rememberOrganization.run(old.representative!==representative?1:0,recordId,user);
-          } else db.prepare('INSERT INTO material_records(id,user_id,task_id,occurred,title,project,outcome,representative,updated_at) VALUES(?,?,?,?,?,?,?,?,?)')
-            .run(recordId,user,taskId,occurred,title,project,outcome,representative,updated);
+          } else db.prepare('INSERT INTO material_records(id,user_id,task_id,occurred,title,project,outcome,representative,updated_at,inbox) VALUES(?,?,?,?,?,?,?,?,?,?)')
+            .run(recordId,user,taskId,occurred,title,project,outcome,representative,updated,inbox?1:0);
           if (addDriveLink) driveLinks.addLink(recordId,driveLink);
           const insertFile = db.prepare('INSERT INTO material_files(id,record_id,name,ext,size,storage,remote_ref,sha256) VALUES(?,?,?,?,?,?,?,?)');
           for (const [index, file] of workingFiles.entries()) {
@@ -1180,6 +1188,60 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     coalesce(sum(json_array_length(input,'$.ids')-position),0) AS remaining,
     coalesce(sum(CASE WHEN state='failed' THEN json_array_length(input,'$.ids')-position ELSE 0 END),0) AS paused
     FROM material_transfer_queue WHERE record_id=? AND user_id=? AND state IN ('queued','running','failed')`);
+  const inboxTag=row=>createHash('sha256').update(JSON.stringify([
+    row.id,row.title,row.occurred,row.project,row.outcome,row.task_id,row.inbox
+  ])).digest('hex');
+  const inboxFileCounts=db.prepare("SELECT count(*) AS count,coalesce(sum(storage='feishu'),0) AS cloud FROM material_files WHERE record_id=?");
+  const inboxRows=db.prepare('SELECT * FROM material_records WHERE user_id=? AND inbox=1 ORDER BY updated_at DESC,id LIMIT 30 OFFSET ?');
+  const inboxCount=db.prepare('SELECT count(*) AS total FROM material_records WHERE user_id=? AND inbox=1');
+  const inboxQueue=db.prepare(`SELECT q.id,q.record_id,q.state,q.position AS processed,json_array_length(q.input,'$.ids') AS total,
+    coalesce(r.title,json_extract(q.input,'$.metadata.title')) AS title,q.error
+    FROM material_transfer_queue q LEFT JOIN material_records r ON r.id=q.record_id AND r.user_id=q.user_id
+    WHERE q.user_id=? AND q.state<>'done'
+    AND (r.inbox=1 OR (q.record_id IS NULL AND json_extract(q.input,'$.metadata.inbox')=1))
+    ORDER BY q.due,q.id LIMIT 30`);
+  const inboxProjects=db.prepare("SELECT DISTINCT project FROM material_records WHERE user_id=? AND inbox=0 AND project<>'' ORDER BY project");
+  app.get('/api/materials/inbox',(req,res)=>{
+    const user=req.user.id;
+    const page=Number(req.query.page??1);
+    if (!Number.isInteger(page)||page<1||page>84) fail(400,'页码无效');
+    const total=inboxCount.get(user).total;
+    if (req.query.summary==='1') return res.json({total});
+    const records=inboxRows.all(user,(page-1)*30).map(row=>({
+      id:row.id,title:row.title,occurred:row.occurred,tag:inboxTag(row),files:inboxFileCounts.get(row.id),
+      links:linkedStats.get(row.id,row.id).sources,backup:backupQueue.get(row.id,user)
+    }));
+    res.json({total,records,jobs:inboxQueue.all(user),
+      projects:inboxProjects.all(user).map(row=>row.project)});
+  });
+  const organizeInbox=db.prepare('UPDATE material_records SET inbox=0,project=?,occurred=?,task_id=?,version=version+1,updated_at=? WHERE id=? AND user_id=? AND inbox=1');
+  app.post('/api/materials/inbox/organize',(req,res)=>{
+    const user=req.user.id;
+    const {items}=req.body;
+    if (!Array.isArray(items)||items.length<1||items.length>30||new Set(items.map(item=>item?.id)).size!==items.length)
+      fail(400,'请选择 1 至 30 条收件箱资料');
+    const project=field(req.body.project,'项目',80,true);
+    const occurred=req.body.occurred?date(req.body.occurred):null;
+    if (occurred&&occurred<'1000-01-01') fail(400,'请选择有效工作日期');
+    const taskId=req.body.task_id?field(req.body.task_id,'关联事项',50,true):null;
+    if (taskId&&items.length!==1) fail(400,'每个事项可关联一条资料，请单独整理');
+    if (taskId) {
+      store.get(taskId,user);
+      if (db.prepare('SELECT 1 FROM material_records WHERE user_id=? AND task_id=?').get(user,taskId))
+        fail(409,'该事项已经有关联资料');
+    }
+    transaction(()=>{
+      const now=new Date().toISOString();
+      for (const item of items) {
+        if (!item||typeof item.id!=='string') fail(400,'资料信息无效');
+        const row=own(item.id,user);
+        if (!row.inbox||inboxTag(row)!==item.tag) fail(409,'收件箱已有变动，请刷新后重新选择');
+        organizeInbox.run(project,occurred??row.occurred,taskId,now,row.id,user);
+        rememberOrganization.run(0,row.id,user);
+      }
+    });
+    res.json({organized:items.length});
+  });
   const closeExports = installExportJobs(app,db,dataDir,selectExport,buildArchive);
   return () => {closeTranscripts();textSearch.close();transfers.close();closeExports();driveLinks.close();};
 }
