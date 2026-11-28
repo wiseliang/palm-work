@@ -963,7 +963,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     }
   });
   function recognizedSource(req) {
-    const file=db.prepare(`SELECT f.*,r.occurred FROM material_files f JOIN material_records r
+    const file=db.prepare(`SELECT f.*,r.occurred,r.id AS material_id FROM material_files f JOIN material_records r
       ON r.id=f.record_id WHERE f.id=? AND r.user_id=?`).get(req.params.id,req.user.id);
     if (!file) fail(404,'找不到这个附件');
     if (!recognitionFormats.has(file.ext)) fail(422,'此文件格式暂不支持生成文字稿');
@@ -976,19 +976,55 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
   }
   app.get('/api/materials/files/:id/recognition',(req,res)=>{
     const file=recognizedSource(req);
-    res.json({...textSearch.recognition(file),name:file.name,occurred:file.occurred});
+    res.json({...textSearch.recognition(file),name:file.name,occurred:file.occurred,ext:file.ext,recordId:file.material_id});
   });
   let wordWorkers=0;
+  const wordDrafts=new Map();
+  function cleanWordDrafts() {
+    for (const [key,draft] of wordDrafts) if (draft.expires<=Date.now()) wordDrafts.delete(key);
+  }
+  app.post('/api/materials/files/:id/recognition/document',(req,res)=>{
+    const file=recognizedSource(req);
+    recognizedContent(file);
+    const {title,text}=req.body;
+    if (typeof title!=='string'||!title.trim()||title.length>200||typeof text!=='string'||!text.trim()||text.length>125000) fail(400,'请填写主题和正文，正文最多 125000 字');
+    cleanWordDrafts();
+    const owner=req.user.id;
+    for (const [key,draft] of wordDrafts) if (draft.owner===owner&&draft.file===file.id) wordDrafts.delete(key);
+    if (wordDrafts.size>=64) fail(429,'正在处理其他文稿，请稍后重试');
+    const id=randomUUID();
+    const ttl=10*60*1000;
+    wordDrafts.set(id,{owner,file:file.id,title:title.trim(),text,expires:Date.now()+ttl});
+    setTimeout(()=>wordDrafts.delete(id),ttl).unref();
+    res.status(201).json({id});
+  });
   app.get('/api/materials/files/:id/recognition/document',async(req,res)=>{
     const file=recognizedSource(req);
-    const content=recognizedContent(file);
+    cleanWordDrafts();
+    const draft=req.query.draft?wordDrafts.get(req.query.draft):null;
+    if (req.query.draft&&(!draft||draft.owner!==req.user.id||draft.file!==file.id)) fail(404,'校对稿已过期，请重新生成');
+    const content=draft??recognizedContent(file);
     if (wordWorkers>=2) fail(429,'正在生成其他文字稿，请稍后再试');
     const signal=AbortSignal.any([requestClosed(res),AbortSignal.timeout(15_000)]);
     wordWorkers++;
     try {
       const document=await textSearch.document(content,signal);
-      if (!res.destroyed) res.attachment('识别稿_'+file.name.replace(/\.[^.]+$/,'')+'.docx').send(document);
+      if (!res.destroyed) res.attachment((draft?'校对稿_':'识别稿_')+file.name.replace(/\.[^.]+$/,'')+'.docx').send(document);
     } finally { wordWorkers--; }
+  });
+  app.post('/api/materials/files/:id/recognition/tasks',(req,res)=>{
+    const file=recognizedSource(req);
+    recognizedContent(file);
+    const {items}=req.body;
+    if (!Array.isArray(items)||!items.length||items.length>20) fail(400,'请确认 1 至 20 条待办');
+    const seen=new Set();
+    const inputs=items.map(item=>{
+      if (!item||typeof item.key!=='string'||!/^[a-f0-9]{64}$/.test(item.key)||seen.has(item.key)) fail(400,'待办草稿无效或重复');
+      seen.add(item.key);
+      return {source:'ocr',external_id:file.id+':'+item.key,title:item.title,notes:item.notes,planned_date:item.date};
+    });
+    const saved=store.createMany(inputs,req.user.id);
+    res.status(saved.every(result=>result.duplicate)?200:201).json({saved});
   });
   app.post('/api/materials/files/:id/recognition/task',(req,res)=>{
     const file=recognizedSource(req);

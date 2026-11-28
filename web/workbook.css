@@ -402,3 +402,31 @@ dialog.partner-board-dialog {
 .partner-board-detail summary span:first-child { overflow-wrap: anywhere; }
 .partner-board-detail summary span:last-child { white-space: nowrap; font-size: .78rem; }
 .partner-board-projects { max-height: 256px; overflow: auto; }
+.partner-event-link { font-weight: 690; color: var(--ink); text-align: left; padding: 0 4px; min-height: 38px; overflow-wrap: anywhere; }
+#partner-notice-status { margin: 6px 0 0; }
+
+.manuscript-dialog { width: min(calc(100% - 28px),900px); max-width: none; }
+.recognition-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1.17fr); gap: 15px; align-items: start; }
+.manuscript-original { padding: 10px; background: #f1f5ee; border: 1px solid var(--rule); border-radius: 9px; }
+.manuscript-original summary { cursor: pointer; font-weight: 650; }
+.manuscript-original img { display: block; width: 100%; max-height: 54vh; object-fit: contain; margin: 8px 0; }
+.manuscript-text textarea { resize: vertical; min-height: 160px; }
+.manuscript-actions .primary { width: auto; }
+.manuscript-actions a { min-height: 44px; }
+#recognition-result { margin: 8px 0 0; }
+.manuscript-item { padding: 10px 0; border-top: 1px solid var(--rule); }
+.manuscript-item label { margin: 0 0 8px; }
+.manuscript-item .form-row > label:first-child { flex: 1.6; }
+.manuscript-item textarea { min-height: 66px; }
+@media (max-width: 660px) {
+  .recognition-grid { grid-template-columns: 1fr; gap: 10px; }
+  .manuscript-original img { max-height: 30vh; }
+}
+#work-report-dialog .report-editor { margin-top: 14px; }
+#work-report-status { margin: 9px 0 0; }
+.partner-board-heading .button-row { flex-shrink: 0; align-items: center; flex-wrap: nowrap; gap: 7px; }
+.partner-board-heading .icon-button { margin: 0; }
+@media (max-width: 390px) {
+  .partner-board-heading .button-row { gap: 2px; }
+  .partner-board-heading .button-row > button { padding-inline: 6px; }
+}

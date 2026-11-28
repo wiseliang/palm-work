@@ -28,15 +28,20 @@ export function createApp({dataDir=path.join(root,'data'),initialPassword,secure
     }
     next();
   });
-  app.use(express.json({limit:'64kb',strict:true}));
+  const normalJson=express.json({limit:'64kb',strict:true});
+  const manuscriptJson=express.json({limit:'1mb',strict:true});
+  app.use((req,res,next)=>{
+    const manuscript=req.method==='POST' && /^\/api\/materials\/files\/[^/]+\/recognition\/(?:document|tasks)\/?$/i.test(req.path);
+    return (manuscript?manuscriptJson:normalJson)(req,res,next);
+  });
   app.use(workbookOAuthPath,express.urlencoded({extended:false,limit:'4kb',parameterLimit:12}));
   app.use('/api',(req,_res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!materialUpload(req)&&!transferPatch(req)&&!oauthPost(req)&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))fail(400,'请求内容必须为JSON对象');next();});
-  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.10.2'}));
+  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.11.0'}));
   const auth=installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,basePath});
   installWorkbookOAuth(app,db,{basePath,secure,secret:workbookOAuthSecret,auth});
   app.use('/api',auth);
   const closeMaterials=installMaterials(app, db, store, dataDir, materialCloud, publicUrl);
-  installWorkSharing(app,db);
+  installWorkSharing(app,db,publicUrl);
   app.get('/api/v1/tasks',(req,res)=>res.json({tasks:store.list(req.query,req.user.id)}));
   app.post('/api/v1/tasks',(req,res)=>{const result=store.create(req.body,req.user.id);res.status(result.duplicate?200:201).json(result);});
   app.get('/api/v1/tasks/:id',(req,res)=>res.json({task:store.get(req.params.id,req.user.id)}));

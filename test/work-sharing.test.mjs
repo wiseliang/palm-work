@@ -7,7 +7,7 @@ import { createApp } from '../server/app.mjs';
 
 test('文字稿转换保留出处，亲密号由双方确认且解绑立即收回', async () => {
   const dir=mkdtempSync(join(tmpdir(),'palm-collaboration-'));
-  const service=createApp({dataDir:dir,basePath:'',initialPassword:'initial-collaboration-2026'});
+  const service=createApp({dataDir:dir,basePath:'',publicUrl:'https://workbook.example.test/',initialPassword:'initial-collaboration-2026'});
   const server=service.app.listen(0,'127.0.0.1');
   await new Promise(resolve=>server.once('listening',resolve));
   const root='http://127.0.0.1:'+server.address().port+'/api/';
@@ -63,6 +63,27 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.equal((await owner.request('v1/tasks/'+task.id)).status,200);
     assert.equal((await guest.request('v1/tasks/'+task.id)).status,404);
 
+    const edited='校对后的正文。　检查结果已更新。';
+    const draftWord=await request(owner,route+'/document',{title:'校对主题',text:edited});
+    assert.equal(draftWord.status,201);
+    const {id:wordId}=await draftWord.json();
+    const wordRoute=route+'/document?draft='+wordId;
+    assert.equal((await guest.request(wordRoute)).status,404);
+    const wordContent=await owner.request(wordRoute);
+    assert.equal(wordContent.status,200);
+    assert.match(decodeURIComponent(wordContent.headers.get('content-disposition')),/校对稿/);
+    const taskBatch=[
+      {key:'a'.repeat(64),title:'复核台账',date:day,notes:'现场记录'},
+      {key:'b'.repeat(64),title:'补发纪要',date:day,notes:'通知班组'}
+    ];
+    assert.equal((await request(owner,route+'/tasks',{items:[taskBatch[0],{...taskBatch[1],date:'invalid'}]})).status,400);
+    assert.equal((await (await owner.request('v1/tasks')).json()).tasks.length,1);
+    const batch=await request(owner,route+'/tasks',{items:taskBatch});
+    assert.equal(batch.status,201);
+    assert.deepEqual((await batch.json()).saved.map(row=>row.task.title),['复核台账','补发纪要']);
+    assert.equal((await request(owner,route+'/tasks',{items:taskBatch})).status,200);
+    assert.equal((await request(guest,route+'/tasks',{items:taskBatch})).status,404);
+
     const {token}=await (await request(owner,'integration',{scope:'write'})).json();
     const invite=await request(owner,'work-partners/invite');
     assert.equal(invite.status,201);
@@ -80,13 +101,13 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.equal((await request(outsider,'work-partners/'+id+'/approve')).status,404);
     assert.equal((await request(owner,'work-partners/'+id+'/approve')).status,200);
     assert.equal((await outsider.request(shared)).status,404);
-    assert.deepEqual((await (await guest.request(shared)).json()).rows,[{
-      title:manuscript.title,notes:text,date:day,kind:'todo',status:'active'
-    }]);
+    const ownerWork=(await (await guest.request(shared)).json()).rows;
+    assert.ok(ownerWork.some(row=>row.title===manuscript.title&&row.notes===text));
+    assert.equal(ownerWork.length,3);
     const home=async(client)=>(await (await client.request('work-partners/home')).json());
     assert.equal((await home(outsider)).preview,null);
     assert.equal((await home(owner)).partners[0].unread,0);
-    assert.equal((await home(guest)).preview.tasks[0].title,manuscript.title);
+    assert.ok((await home(guest)).preview.tasks.some(row=>row.title===manuscript.title));
     const otherTask=await request(guest,'v1/tasks',{title:'对方的计划',planned_date:day});
     assert.equal(otherTask.status,201);
     const {task:guestTask}=await otherTask.json();
@@ -95,6 +116,18 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.equal(firstNotice.partners[0].unread,1);
     assert.equal(firstNotice.preview.updates[0].action,'created');
     assert.equal(firstNotice.preview.updates[0].title,'对方的计划');
+    const notice=async client=>(await (await client.request('work-partners/notice')).json());
+    const updateId=firstNotice.preview.updates[0].id;
+    assert.deepEqual((await notice(owner)).event,{id:updateId,partner:id});
+    const updateRoute='work-partners/'+id+'/updates/'+updateId;
+    assert.equal((await outsider.request(updateRoute)).status,404);
+    assert.equal((await (await owner.request(updateRoute)).json()).item.title,'对方的计划');
+    const muteRoute='work-partners/'+id+'/notice-settings';
+    assert.equal((await request(owner,muteRoute,{muted:true})).status,200);
+    assert.equal((await notice(owner)).event,null);
+    assert.equal((await home(owner)).partners[0].unread,1);
+    assert.equal((await request(owner,muteRoute,{muted:false})).status,200);
+    assert.equal((await notice(owner)).event.id,updateId);
     assert.equal((await home(guest)).partners[0].unread,0);
     const completed=await request(guest,'v1/tasks/'+guestTask.id,{action:'complete',version:guestTask.version},'PATCH');
     assert.equal(completed.status,200);
@@ -131,12 +164,29 @@ test('文字稿转换保留出处，亲密号由双方确认且解绑立即收�
     assert.equal((await (await owner.request(board+'&type=materials&project=&q=资料更新')).json()).rows.length,1);
     assert.equal((await (await owner.request(board+'&type=materials&project=其他项目')).json()).rows.length,0);
     assert.equal((await owner.request(board+'&type=todo&project=错误条件')).status,400);
+    const reportQuery=new URLSearchParams({from,to,kind:'week'});
+    const partnerReport='work-partners/'+id+'/report?'+reportQuery;
+    assert.equal((await outsider.request(partnerReport)).status,404);
+    const summaryReport=await (await owner.request(partnerReport)).json();
+    assert.match(summaryReport.text,/工作周报/);
+    assert.match(summaryReport.text,/对方的计划/);
+    assert.match(summaryReport.text,/资料更新样本/);
+    const source='work-partners/'+id+'/source/task/'+guestTask.id;
+    assert.equal((await owner.request(source)).status,200);
+    assert.equal((await outsider.request(source)).status,404);
+    assert.ok(summaryReport.text.includes(encodeURIComponent(id+':task:'+guestTask.id)));
+    const privateReport=await (await owner.request('work-report?'+reportQuery)).json();
+    assert.match(privateReport.text,/复核台账/);
+    assert.ok(privateReport.text.includes('?material='+record.id));
+    assert.doesNotMatch(privateReport.text,/对方的计划/);
     assert.equal((await guest.request(route+'/document')).status,404);
     assert.equal((await request(guest,'work-partners/'+id,{},'DELETE')).status,200);
     assert.equal((await guest.request(shared)).status,404);
     assert.equal((await owner.request(shared)).status,404);
     assert.equal((await home(owner)).preview,null);
     assert.equal((await owner.request(board)).status,404);
+    assert.equal((await owner.request(source)).status,404);
+    assert.equal((await owner.request(updateRoute)).status,404);
   } finally {
     await new Promise(resolve=>server.close(resolve));
     service.close();

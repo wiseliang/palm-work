@@ -17,9 +17,10 @@ window.addEventListener('message',event=>{
     } catch {}
   };
   nativeUploadPort.postMessage('ready');
+  window.dispatchEvent(new Event('palm-work-native-ready'));
 });
 
-function nativeRequest(command,payload={}) {
+export function nativeRequest(command,payload={}) {
   return new Promise((resolve,reject)=>{
     if (!nativeUploadPort) return resolve(null);
     const serial=++nativeSerial;
@@ -750,6 +751,93 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   const recognitionExts=new Set(['.jpg','.jpeg','.png','.webp','.gif','.pdf','.docx','.pptx','.txt','.csv']);
   const recognitionDialog=$('recognition-dialog');
   let recognitionTimer, recognitionRevision=0;
+  function inferredActions(text,fallback,date) {
+    const result=[];
+    const keys=new Set();
+    const action=/^(?:请|需(?:要)?|待|应|安排|联系|确认|提交|整理|准备|完成|检查|检查并|复核|跟进|落实|核对|更新|收集|发送|编写|验收|补充|协调|制定|发布|召开|排查|处理|修复|记录|检查)/u;
+    const bullet=/^(?:[-–—•●▪□☐]|[0-9]{1,2}[、.)）．]|[一二三四五六七八九十]{1,3}[、.]|[（(][0-9一二三四五六七八九十]{1,3}[）)])/u;
+    for (const line of text.split(/[\n；;]/u)) {
+      const raw=line.trim();
+      if (!raw || !bullet.test(raw)&&!action.test(raw)) continue;
+      const evidence=raw.replace(bullet,'').trim();
+      if (evidence.length<3||keys.has(evidence)) continue;
+      keys.add(evidence);
+      let due=date;
+      const match=evidence.match(/(?:(\d{4})年)?(\d{1,2})月(\d{1,2})日/u);
+      const iso=evidence.match(/\b\d{4}-\d{2}-\d{2}\b/u)?.[0];
+      if (match||iso) {
+        const candidate=iso||(match[1]||date.slice(0,4))+'-'+match[2].padStart(2,'0')+'-'+match[3].padStart(2,'0');
+        const stamp=new Date(candidate+'T12:00:00Z');
+        if (Number.isFinite(stamp.getTime())&&stamp.toISOString().slice(0,10)===candidate) due=candidate;
+      }
+      result.push({identity:evidence,title:evidence.slice(0,200),notes:evidence.slice(0,3000),date:due});
+      if (result.length===20) break;
+    }
+    return result.length?result:[{identity:'whole-manuscript',title:fallback.slice(0,200),notes:text.slice(0,3000),date}];
+  }
+
+  function sketchRecognitionTasks(drafts,route,valid) {
+    const region=$('recognition-items');
+    const form=$('recognition-batch');
+    const message=$('recognition-result');
+    const rendered=drafts.map(draft=>{
+      const box=node('div','','manuscript-item');
+      const checkLabel=node('label','','check-label');
+      const check=node('input');
+      check.type='checkbox';
+      check.checked=true;
+      checkLabel.append(check,document.createTextNode('纳入待办'));
+      const fields=node('div','','form-row');
+      const field=(caption,element)=>{
+        const label=node('label',caption);
+        label.append(element);
+        return label;
+      };
+      const title=node('input');
+      title.maxLength=200;
+      title.value=draft.title;
+      const date=node('input');
+      date.type='date';
+      date.value=draft.date;
+      const notes=node('textarea');
+      notes.rows=2;
+      notes.maxLength=3000;
+      notes.value=draft.notes;
+      fields.append(field('事项名称',title),field('计划日期',date));
+      box.append(checkLabel,fields,field('备注',notes));
+      return {box,check,title,date,notes,identity:draft.identity};
+    });
+    region.replaceChildren(...rendered.map(item=>item.box));
+    form.hidden=false;
+    $('recognition-batch-title').focus();
+    message.textContent='已拆出 '+drafts.length+' 条候选待办，请检查主题和日期。';
+    form.onsubmit=async event=>{
+      event.preventDefault();
+      const items=rendered.filter(item=>item.check.checked);
+      if (!items.length||items.some(item=>!item.title.value.trim()||!item.date.value)) {
+        message.textContent='请选择要保存的待办，并补齐名称和日期。';
+        return;
+      }
+      const button=$('recognition-save-batch');
+      button.disabled=true;
+      try {
+        const body=await Promise.all(items.map(async item=>{
+          const digest=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(item.identity));
+          const key=Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,'0')).join('');
+          return {key,title:item.title.value,notes:item.notes.value,date:item.date.value};
+        }));
+        const {saved}=await api(route+'/tasks',{method:'POST',body:{items:body}});
+        if (!valid()) return;
+        const count=saved.filter(item=>!item.duplicate).length;
+        form.hidden=true;
+        notify(count?'已新增 '+count+' 条待办':'这些待办已保存');
+        message.textContent=count?'已新增 '+count+' 条待办，可到工作清单查看。':'这些待办已保存。';
+      } catch(error) {
+        if (valid()) message.textContent=error.message;
+      } finally { button.disabled=false; }
+    };
+  }
+
   function clearRecognition() {
     clearTimeout(recognitionTimer);
     recognitionRevision++;
@@ -758,6 +846,16 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     $('recognition-text').value='';
     $('recognition-limit').textContent='';
     $('recognition-document').removeAttribute('href');
+    $('recognition-document').hidden=true;
+    $('recognition-image').removeAttribute('src');
+    $('recognition-original-download').removeAttribute('href');
+    $('recognition-original-size').onclick=null;
+    $('recognition-word').onclick=null;
+    $('recognition-split').onclick=null;
+    $('recognition-result').textContent='';
+    $('recognition-batch').hidden=true;
+    $('recognition-batch').onsubmit=null;
+    $('recognition-items').replaceChildren();
     $('recognition-task').onclick=null;
   }
   recognitionDialog.addEventListener('close',()=>{
@@ -794,7 +892,44 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         $('recognition-title').value=result.title;
         $('recognition-text').value=result.text;
         $('recognition-limit').textContent='可编辑后生成事项草稿。扫描 PDF 每份最多识别前 60 页中的 6 个无文字页。';
-        $('recognition-document').href='api/'+route+'/document';
+        const image=$('recognition-image');
+        const showImage=['.jpg','.jpeg','.png','.webp','.gif'].includes(result.ext);
+        image.hidden=!showImage&&result.ext!=='.pdf';
+        if (!image.hidden) image.src=fileURL(id,'?thumbnail=1');
+        $('recognition-original').open=!image.hidden;
+        $('recognition-original-download').href=fileURL(id);
+        const sizeButton=$('recognition-original-size');
+        sizeButton.hidden=!showImage;
+        sizeButton.textContent='查看原图';
+        sizeButton.onclick=()=>{
+          const full=sizeButton.textContent==='查看原图';
+          image.src=fileURL(id,full?'?preview=1':'?thumbnail=1');
+          sizeButton.textContent=full?'返回缩略图':'查看原图';
+        };
+        const feedback=$('recognition-result');
+        $('recognition-split').onclick=()=>{
+          const text=$('recognition-text').value.trim(), title=$('recognition-title').value.trim();
+          if (!text||!title) { feedback.textContent='请先填写主题和正文'; return; }
+          sketchRecognitionTasks(inferredActions(text,title,result.occurred),route,current);
+        };
+        $('recognition-word').onclick=async event=>{
+          const button=event.currentTarget;
+          const title=$('recognition-title').value.trim(),text=$('recognition-text').value;
+          button.disabled=true;
+          feedback.textContent='正在准备校对稿…';
+          try {
+            const {id:word}=await api(route+'/document',{method:'POST',body:{title,text}});
+            if (!current()) return;
+            const download=$('recognition-document');
+            download.href='api/'+route+'/document?'+new URLSearchParams({draft:word});
+            download.download='校对稿_'+title+'.docx';
+            download.hidden=false;
+            feedback.textContent='校对稿已生成。';
+            download.click();
+          } catch (error) {
+            if (current()) feedback.textContent=error.message;
+          } finally { button.disabled=false; }
+        };
         $('recognition-fields').hidden=false;
         $('recognition-task').onclick=()=>{
           const title=$('recognition-title').value.trim();
@@ -2073,7 +2208,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     async openTask(task) {
       if (task.source==='ocr'&&task.external_id) {
         $('detail-dialog').close();
-        openRecognition(task.external_id);
+        openRecognition(task.external_id.split(':',1)[0]);
         return;
       }
       const {record} = await api('materials/task/' + task.id);

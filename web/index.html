@@ -138,6 +138,7 @@
           <summary>导出与飞书看板</summary>
           <div class="button-row">
             <button id="export-button" class="quiet outline" type="button">导出工作清单 Excel</button>
+            <button id="own-report" class="quiet outline" type="button">生成工作汇报</button>
             <button id="material-export" class="quiet outline" type="button" hidden>导出年度资料包</button>
             <button id="material-base-sync" class="quiet outline" type="button" hidden>同步飞书多维表格</button>
             <button id="material-base-bind" class="quiet outline" type="button" hidden>绑定飞书并授权查看</button>
@@ -229,16 +230,24 @@
         <label>对方的邀请码<input id="partner-code-input" required maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
         <button class="quiet outline" type="submit">申请绑定</button>
       </form>
+      <div id="partner-notice-settings" class="dialog-section" hidden>
+        <button id="partner-notice-toggle" class="quiet outline" type="button">开启 Android 提醒</button>
+        <p id="partner-notice-status" class="muted small" role="status"></p>
+      </div>
       <p id="partner-status" class="muted small" role="status"></p>
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.2 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.11.0 · 日期按北京时间</p>
     </main>
   </div>
+  <dialog id="partner-update-dialog" aria-labelledby="partner-update-title">
+    <header class="dialog-heading"><h2 id="partner-update-title">亲密号动态</h2><button class="icon-button" type="button" data-close aria-label="关闭">×</button></header>
+    <div id="partner-update-content" role="status"></div>
+  </dialog>
   <dialog id="partner-work-dialog" aria-labelledby="partner-work-title" class="partner-board-dialog">
     <header class="dialog-heading partner-board-heading">
-      <h2 id="partner-work-title">亲密号工作看板</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button>
+      <h2 id="partner-work-title">亲密号工作看板</h2><div class="button-row"><button id="partner-report" class="quiet outline" type="button">生成汇报</button><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     </header>
     <form id="partner-work-form">
       <div class="partner-board-period">
@@ -288,14 +297,56 @@
       </div>
     </form>
   </dialog>
-  <dialog id="recognition-dialog" aria-labelledby="recognition-heading">
+  <dialog id="work-report-dialog" class="manuscript-dialog" aria-labelledby="work-report-title">
+    <header class="dialog-heading"><h2 id="work-report-title">工作汇报草稿</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></header>
+    <form id="work-report-form">
+      <p id="work-report-scope" class="muted"></p>
+      <div class="form-row">
+        <label>起始日期<input id="work-report-from" type="date" required></label>
+        <label>结束日期<input id="work-report-to" type="date" required></label>
+      </div>
+      <div class="form-row">
+        <label>汇报类型<select id="work-report-kind"><option value="week">周报</option><option value="month">月报</option><option value="report">工作汇报</option></select></label>
+        <label>项目<input id="work-report-project" type="text" maxlength="80" list="material-projects" placeholder="留空使用当前范围"></label>
+      </div>
+      <div class="button-row">
+        <button type="submit" class="quiet outline">生成草稿</button>
+        <button id="work-report-this-week" type="button" class="quiet">本周</button>
+        <button id="work-report-this-month" type="button" class="quiet">本月</button>
+      </div>
+      <label class="report-editor">汇报正文<textarea id="work-report-text" rows="12"></textarea></label>
+      <button id="work-report-copy" type="button" class="primary" disabled>复制汇报</button>
+      <p id="work-report-status" role="status" class="muted small"></p>
+    </form>
+  </dialog>
+  <dialog id="recognition-dialog" class="manuscript-dialog" aria-labelledby="recognition-heading">
     <div class="dialog-heading"><h2 id="recognition-heading">文字识别稿</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     <p id="recognition-status" class="muted" role="status"></p>
     <div id="recognition-fields" hidden>
-      <label>建议主题<input id="recognition-title" maxlength="200"></label>
-      <label>识别全文<textarea id="recognition-text" rows="10" spellcheck="false"></textarea></label>
+      <div class="recognition-grid">
+        <details id="recognition-original" class="manuscript-original" open>
+          <summary>对照附件</summary>
+          <img id="recognition-image" alt="识别稿对应的附件预览" hidden>
+          <div class="button-row"><button id="recognition-original-size" class="quiet" type="button" hidden>查看原图</button><a id="recognition-original-download" class="quiet outline" download>下载原件</a></div>
+        </details>
+        <div class="manuscript-text">
+          <label>建议主题<input id="recognition-title" maxlength="200"></label>
+          <label>识别全文<textarea id="recognition-text" rows="12" maxlength="125000" spellcheck="false"></textarea></label>
+        </div>
+      </div>
       <p id="recognition-limit" class="small muted"></p>
-      <div class="button-row"><button id="recognition-task" class="primary" type="button">生成事项草稿</button><a id="recognition-document" class="quiet outline" download>下载识别原稿 Word</a></div>
+      <div class="button-row manuscript-actions">
+        <button id="recognition-split" class="primary" type="button">拆成待办</button>
+        <button id="recognition-task" class="quiet outline" type="button">生成一条事项</button>
+        <button id="recognition-word" class="quiet outline" type="button">下载校对稿 Word</button>
+        <a id="recognition-document" class="quiet outline" download hidden>保存校对稿 Word</a>
+      </div>
+      <p id="recognition-result" class="muted small" role="status"></p>
+      <form id="recognition-batch" class="dialog-section" hidden>
+        <h3 tabindex="-1" id="recognition-batch-title">核对拟新增的待办</h3>
+        <div id="recognition-items"></div>
+        <button id="recognition-save-batch" class="quiet outline" type="submit">保存所选待办</button>
+      </form>
     </div>
   </dialog>
   <dialog id="material-review-dialog" aria-labelledby="material-review-dialog-title">

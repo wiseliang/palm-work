@@ -62,6 +62,7 @@ public final class MainActivity extends Activity {
     private int uploadPage;
     private boolean uploadPortReady;
     private boolean resumed;
+    private String noticePermissionOwner;
     private String pendingDownload, pendingCookie, pendingAgent;
     private boolean saving;
     private final ExecutorService downloads = Executors.newSingleThreadExecutor();
@@ -266,7 +267,24 @@ public final class MainActivity extends Activity {
             }
         });
         web.setDownloadListener((url, agent, disposition, mime, length) -> chooseDownload(url, agent, disposition, mime));
-        if (state == null || web.restoreState(state) == null) web.loadUrl(HOME);
+        String notice = state == null ? noticeUrl(getIntent()) : null;
+        if (notice != null) web.loadUrl(notice);
+        else if (state == null || web.restoreState(state) == null) web.loadUrl(HOME);
+    }
+
+    private String noticeUrl(Intent intent) {
+        String destination = intent.getStringExtra("partner_notice");
+        if (destination == null) return null;
+        if (destination.equals("requests") || destination.matches("[a-f0-9-]{36}:[1-9][0-9]{0,15}")) {
+            return HOME + "?partner_notice=" + Uri.encode(destination);
+        }
+        return null;
+    }
+
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        String notice = noticeUrl(intent);
+        if (notice != null && web != null) web.loadUrl(notice);
     }
 
     private void showMenu(View anchor) {
@@ -346,6 +364,7 @@ public final class MainActivity extends Activity {
     @Override protected void onPostResume() {
         super.onPostResume();
         resumed=true;
+        PartnerNoticeService.foreground=true;
         if (web!=null) {
             closeUploadPort();
             connectUploadPort(web,uploadPage,12);
@@ -392,7 +411,26 @@ public final class MainActivity extends Activity {
             JSONObject data=new JSONObject(raw);
             JSONObject answer=new JSONObject().put("serial",data.optInt("serial"));
             String command=data.optString("command");
-            if ("status".equals(command)) {
+            if ("partner-notice".equals(command)) {
+                String owner = data.optString("owner");
+                String operation = data.optString("operation");
+                if (operation.equals("logout")) {
+                    PartnerNoticeService.stop(this);
+                } else if (owner.matches("[a-zA-Z0-9_-]{1,48}")) {
+                    if (operation.equals("toggle") && resumed) {
+                        boolean enabled = data.optBoolean("enabled");
+                        PartnerNoticeService.configure(this,owner,enabled);
+                        if (enabled && Build.VERSION.SDK_INT >= 33 &&
+                            checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            noticePermissionOwner = owner;
+                            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},30);
+                        }
+                    }
+                    boolean scheduled=PartnerNoticeService.sync(this,owner);
+                    answer.put("enabled",PartnerNoticeService.enabled(this,owner))
+                        .put("permitted",PartnerNoticeService.permitted(this)).put("scheduled",scheduled);
+                }
+            } else if ("status".equals(command)) {
                 Uri[] saved=UploadSelection.available(this,data.optString("id"),data.optString("owner"));
                 answer.put("info",new JSONObject(AttachmentUploadService.snapshot()))
                     .put("busy",AttachmentUploadService.isBusy()).put("canResume",saved!=null);
@@ -419,6 +457,16 @@ public final class MainActivity extends Activity {
             }
             port.postMessage(new WebMessage(answer.toString()));
         } catch (Exception ignored) { /* The web editor retains its resume state. */ }
+    }
+
+    @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode,permissions,results);
+        if (requestCode == 30 && noticePermissionOwner != null) {
+            PartnerNoticeService.sync(this,noticePermissionOwner);
+            noticePermissionOwner = null;
+            if (web != null && isWorkbookPage(web.getUrl()))
+                web.evaluateJavascript("window.dispatchEvent(new Event('palm-work-native-ready'))",null);
+        }
     }
 
     private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked) {
@@ -535,6 +583,7 @@ public final class MainActivity extends Activity {
     }
     @Override protected void onPause() {
         resumed=false;
+        PartnerNoticeService.foreground=false;
         if (web != null) { web.onPause(); CookieManager.getInstance().flush(); }
         super.onPause();
     }

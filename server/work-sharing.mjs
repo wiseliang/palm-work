@@ -4,7 +4,7 @@ import { date, fail, today } from './store.mjs';
 const expiresAfter = 24 * 60 * 60 * 1000;
 const hashCode = code => createHash('sha256').update(code).digest('hex');
 
-export function installWorkSharing(app, db) {
+export function installWorkSharing(app, db, publicUrl) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS work_partners (
       id TEXT PRIMARY KEY,
@@ -21,7 +21,7 @@ export function installWorkSharing(app, db) {
       ON work_partners(min(owner_id,guest_id),max(owner_id,guest_id)) WHERE guest_id IS NOT NULL;
   `);
   const columns=new Set(db.prepare('PRAGMA table_info(work_partners)').all().map(column=>column.name));
-  for (const name of ['since_event','owner_seen','guest_seen']) {
+  for (const name of ['since_event','owner_seen','guest_seen','owner_mute','guest_mute']) {
     if (!columns.has(name)) db.exec('ALTER TABLE work_partners ADD COLUMN '+name+' INTEGER NOT NULL DEFAULT 0');
   }
   db.exec(`
@@ -62,7 +62,8 @@ export function installWorkSharing(app, db) {
   const byId = db.prepare('SELECT * FROM work_partners WHERE id=?');
   const prune = db.prepare('DELETE FROM work_partners WHERE accepted_at IS NULL AND expires_at<=?');
   const ownedRows = db.prepare(`SELECT p.id,p.accepted_at,p.expires_at,
-    p.owner_id=? AS outgoing,u.username,u.display_name
+    p.owner_id=? AS outgoing,u.username,u.display_name,
+    CASE WHEN p.owner_id=? THEN p.owner_mute ELSE p.guest_mute END AS muted
     FROM work_partners p LEFT JOIN users u ON u.id=CASE WHEN p.owner_id=? THEN p.guest_id ELSE p.owner_id END
     WHERE p.owner_id=? OR p.guest_id=? ORDER BY p.accepted_at DESC,p.expires_at DESC`);
   const count = db.prepare(`SELECT count(*) AS total FROM work_partners
@@ -81,7 +82,7 @@ export function installWorkSharing(app, db) {
   app.get('/api/work-partners', (req,res) => {
     const user = req.user.id;
     prune.run(Date.now());
-    res.json({links:ownedRows.all(user,user,user,user).map(row=>({...row,outgoing:Boolean(row.outgoing)}))});
+    res.json({links:ownedRows.all(user,user,user,user,user).map(row=>({...row,outgoing:Boolean(row.outgoing),muted:Boolean(row.muted)}))});
   });
 
   function activePartner(id,user) {
@@ -91,7 +92,8 @@ export function installWorkSharing(app, db) {
   }
   const latest=db.prepare('SELECT coalesce(max(id),0) AS id FROM work_partner_events');
   const partnerSummaries=db.prepare(`SELECT p.id,u.id AS other,u.username,u.display_name,p.since_event,
-    CASE WHEN p.owner_id=? THEN p.owner_seen ELSE p.guest_seen END AS seen
+    CASE WHEN p.owner_id=? THEN p.owner_seen ELSE p.guest_seen END AS seen,
+    CASE WHEN p.owner_id=? THEN p.owner_mute ELSE p.guest_mute END AS muted
     FROM work_partners p JOIN users u ON u.id=CASE WHEN p.owner_id=? THEN p.guest_id ELSE p.owner_id END
     WHERE (p.owner_id=? OR p.guest_id=?) AND p.accepted_at IS NOT NULL
     ORDER BY p.accepted_at,p.id`);
@@ -108,9 +110,48 @@ export function installWorkSharing(app, db) {
   const latestMaterials=db.prepare(`SELECT title,project,outcome,occurred AS date
     FROM material_records WHERE user_id=? ORDER BY updated_at DESC,id LIMIT 3`);
 
+  const pendingCount=db.prepare('SELECT count(*) AS count FROM work_partners WHERE owner_id=? AND guest_id IS NOT NULL AND accepted_at IS NULL AND expires_at>?');
+  app.get('/api/work-partners/notice',(req,res)=>{
+    const user=req.user.id;
+    let event=null;
+    for (const link of partnerSummaries.all(user,user,user,user,user)) {
+      if (link.muted) continue;
+      const {latest}=unread.get(link.other,link.seen);
+      if (latest>(event?.id??0)) event={id:latest,partner:link.id};
+    }
+    res.json({event,pending:pendingCount.get(user,Date.now()).count});
+  });
+
+  function sharedSource(source, id, user) {
+    return source==='task'
+      ? db.prepare("SELECT title,notes,planned_date AS date,kind,status FROM tasks WHERE id=? AND user_id=? AND status<>'deleted'").get(id,user)
+      : db.prepare('SELECT title,project,outcome,occurred AS date FROM material_records WHERE id=? AND user_id=?').get(id,user);
+  }
+  app.get('/api/work-partners/:id/source/:source/:record',(req,res)=>{
+    const link=activePartner(req.params.id,req.user.id);
+    const source=req.params.source;
+    if (!['task','material'].includes(source)) fail(404,'找不到共享记录');
+    const other=link.owner_id===req.user.id?link.guest_id:link.owner_id;
+    const item=sharedSource(source,req.params.record,other);
+    if (!item) fail(404,'找不到共享记录');
+    res.json({item});
+  });
+
+  app.get('/api/work-partners/:id/updates/:event',(req,res)=>{
+    const user=req.user.id;
+    const link=activePartner(req.params.id,user);
+    const other=link.owner_id===user?link.guest_id:link.owner_id;
+    const eventId=Number(req.params.event);
+    if (!/^[1-9]\d{0,15}$/.test(req.params.event)||!Number.isSafeInteger(eventId)) fail(404,'找不到这个更新');
+    const event=db.prepare('SELECT source,record_id,action,at FROM work_partner_events WHERE user_id=? AND id=? AND id>?')
+      .get(other,eventId,link.since_event);
+    if (!event) fail(404,'找不到这个更新');
+    res.json({source:event.source,action:event.action,at:event.at,item:sharedSource(event.source,event.record_id,other)??null});
+  });
+
   app.get('/api/work-partners/home',(req,res)=>{
     const user=req.user.id;
-    const summaries=partnerSummaries.all(user,user,user,user).map(row=>{
+    const summaries=partnerSummaries.all(user,user,user,user,user).map(row=>{
       const state=unread.get(row.other,row.seen);
       return {...row,...state};
     });
@@ -121,11 +162,20 @@ export function installWorkSharing(app, db) {
       updates:updates.all(selected.other,selected.since_event).map(event=>({...event,unread:event.id>selected.seen})),
       tasks:latestTasks.all(selected.other),materials:latestMaterials.all(selected.other)
     } : null;
-    const pending=db.prepare('SELECT count(*) AS count FROM work_partners WHERE owner_id=? AND guest_id IS NOT NULL AND accepted_at IS NULL AND expires_at>?').get(user,Date.now()).count;
+    const pending=pendingCount.get(user,Date.now()).count;
     res.json({
-      partners:summaries.map(({id,username,display_name,unread,latest})=>({id,username,display_name,unread,latest})),
+      partners:summaries.map(({id,username,display_name,unread,latest,muted})=>({id,username,display_name,unread,latest,muted:Boolean(muted)})),
       preview,pending
     });
+  });
+
+  app.post('/api/work-partners/:id/notice-settings',(req,res)=>{
+    const user=req.user.id;
+    const link=activePartner(req.params.id,user);
+    if (typeof req.body.muted!=='boolean') fail(400,'提醒设置无效');
+    const column=link.owner_id===user?'owner_mute':'guest_mute';
+    db.prepare(`UPDATE work_partners SET ${column}=? WHERE id=?`).run(req.body.muted?1:0,link.id);
+    res.json({muted:req.body.muted});
   });
 
   app.post('/api/work-partners/:id/read',(req,res)=>{
@@ -220,6 +270,51 @@ export function installWorkSharing(app, db) {
     ' SELECT title,notes,date,kind,status,item_type,project,outcome FROM scoped'+boardFilter+
     ' ORDER BY date DESC,updated_at DESC,id LIMIT 31 OFFSET ?');
   const boardCount=db.prepare(dashboardRows+' SELECT count(*) AS total FROM scoped'+boardFilter);
+
+  const reportRows=db.prepare(dashboardRows+`
+    SELECT id,title,notes,date,item_type,project,outcome,total FROM (
+      SELECT scoped.*,row_number() OVER (PARTITION BY item_type ORDER BY date DESC,updated_at DESC,id) AS rank,
+        count(*) OVER (PARTITION BY item_type) AS total
+      FROM scoped
+      WHERE (? IS NULL OR project=? OR (item_type<>'materials' AND EXISTS (
+        SELECT 1 FROM material_records WHERE user_id=? AND task_id=scoped.id AND project=?
+      )))
+    ) WHERE rank<=20 ORDER BY item_type,date DESC,rank`);
+  const plainText=(value,limit)=>String(value??'').replace(/\s+/g,' ').trim().slice(0,limit);
+  function report(req,res,owner,partnerId=null) {
+    const {kind='report',project=null}=req.query;
+    const from=date(req.query.from),to=date(req.query.to);
+    if (from>to||!['week','month','report'].includes(kind)||project!==null&&(typeof project!=='string'||project.length>80))
+      fail(400,'汇报范围无效');
+    const rows=reportRows.all(from,to,owner,project,project,owner,project);
+    const heading={week:'工作周报',month:'工作月报',report:'工作汇报'}[kind];
+    const scope=project===null?'全部项目':plainText(project,80)||'待整理';
+    const text=[heading,from+' 至 '+to,'范围  '+scope];
+    for (const [index,type,label] of [[1,'archived','已完成'],[2,'report','待汇报'],[3,'todo','待跟进'],[4,'materials','资料与成果']]) {
+      const items=rows.filter(row=>row.item_type===type);
+      text.push('',index+'. '+label+'（'+(items[0]?.total??0)+'）');
+      if (!items.length) text.push('无记录');
+      for (const row of items) {
+        const note=plainText(row.notes??row.outcome,140);
+        const label=plainText(row.title,200);
+        text.push('- '+row.date+'  '+label+(note?'｜'+note:''));
+        if (publicUrl) {
+          const url=new URL(publicUrl);
+          if (partnerId) url.searchParams.set('partner_source',partnerId+':'+(type==='materials'?'material':'task')+':'+row.id);
+          else url.searchParams.set(type==='materials'?'material':'task',row.id);
+          text.push('  出处  '+url.href);
+        }
+      }
+      if ((items[0]?.total??0)>items.length) text.push('另有 '+(items[0].total-items.length)+' 条，可在工作簿中查看');
+    }
+    res.json({title:heading,text:text.join('\n')});
+  }
+  app.get('/api/work-report',(req,res)=>report(req,res,req.user.id));
+  app.get('/api/work-partners/:id/report',(req,res)=>{
+    const link=activePartner(req.params.id,req.user.id);
+    const owner=link.owner_id===req.user.id?link.guest_id:link.owner_id;
+    report(req,res,owner,link.id);
+  });
 
   app.get('/api/work-partners/:id/dashboard',(req,res)=>{
     const user=req.user.id;

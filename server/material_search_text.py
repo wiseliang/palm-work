@@ -188,8 +188,10 @@ def word_document(filename):
     data = json.loads(Path(filename).read_text(encoding="utf-8"))
     doc = Document()
     doc.styles["Normal"].font.size = Pt(11)
-    doc.add_heading(data["title"], 0)
-    doc.add_paragraph(data["text"])
+    def xml_text(value):
+        return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "", value)
+    doc.add_heading(xml_text(data["title"]), 0)
+    doc.add_paragraph(xml_text(data["text"]))
     output = io.BytesIO()
     doc.save(output)
     sys.stdout.buffer.write(output.getvalue())

@@ -75,11 +75,17 @@ export function openStore(dir) {
     if(input.needs_report!==undefined && typeof input.needs_report!=='boolean') fail(400,'需要汇报必须是布尔值');
     const report_to=text(input.report_to??'',200),source=text(input.source??'app',100,true),external_id=input.external_id==null?null:text(input.external_id,200,true);
     if(external_id){const existing=db.prepare('SELECT * FROM tasks WHERE user_id=? AND source=? AND external_id=?').get(userId,source,external_id);if(existing)return {task:present(existing),duplicate:true};}
-    return transaction(()=>{
-      const id=randomUUID(),now=new Date().toISOString();
-      db.prepare(`INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`).run(id,title,notes,planned_date,kind,input.needs_report?1:0,report_to,priority,'active',now,now,null,null,source,external_id,userId);
-      change(id,'created',userId); return {task:get(id,userId),duplicate:false};
-    });
+    const id=randomUUID(),now=new Date().toISOString();
+    db.prepare(`INSERT INTO tasks VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,?)`).run(id,title,notes,planned_date,kind,input.needs_report?1:0,report_to,priority,'active',now,now,null,null,source,external_id,userId);
+    change(id,'created',userId);
+    return {task:get(id,userId),duplicate:false};
+  }
+  function createMany(inputs,userId) {
+    return transaction(()=>inputs.map(input=>{
+      const result=create(input,userId);
+      if (result.task.status==='deleted') fail(409,'已有对应事项被删除，请取消选择该条后重试');
+      return result;
+    }));
   }
   function update(id,input,userId){return transaction(()=>{
     const old=get(id,userId); if(!Number.isInteger(input.version)||input.version!==old.version)fail(409,'事项已在其他地方更新，请刷新后重试');
@@ -125,5 +131,5 @@ export function openStore(dir) {
     else sql+=" ORDER BY planned_date ASC,CASE priority WHEN 'high' THEN 0 ELSE 1 END,created_at DESC";
     return db.prepare(sql).all(...args).map(present);
   }
-  return {db,setting,create,get,update,list,close:()=>db.close()};
+  return {db,setting,create:(input,userId)=>transaction(()=>create(input,userId)),createMany,get,update,list,close:()=>db.close()};
 }

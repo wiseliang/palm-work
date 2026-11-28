@@ -1,6 +1,8 @@
-import { setupMaterials } from './materials.js';
+import { setupMaterials, nativeRequest } from './materials.js';
 const $=s=>document.querySelector(s);
 const androidVersion = navigator.userAgent.match(/\bPalmWork\/([0-9.]+)/)?.[1];
+const [androidMajor,androidMinor]=(androidVersion??'').split('.').map(Number);
+const androidNoticeSupported=androidMajor>1||androidMajor===1&&androidMinor>=11;
 if (androidVersion) {
   document.documentElement.classList.add('android-shell');
   $('.version-caption').textContent = '掌心工作簿 ' + androidVersion + ' · 日期按北京时间';
@@ -48,8 +50,10 @@ async function api(route,{method='GET',body,raw=false,headers={},signal,progress
   return raw?response:data;
 }
 function logoutUI(){
+  if (currentUser&&androidNoticeSupported) void nativeRequest('partner-notice',{operation:'logout'}).catch(()=>{});
   materials.reset();
   clearPartnerState();
+  clearWorkReport();
   resetPartnerHome();
   taskDraft=null;
   authEpoch++;requestId++;currentUser=null;mustChange=false;tasks=[];upcoming=[];editing=null;archive=false;kind='todo';selected=nowDate();
@@ -217,11 +221,37 @@ function continueWorkbookAuthorization() {
 
 async function enter(change=false){mustChange=change;$('#login-view').hidden=true;$('#app-view').hidden=false;const name=currentUser?.displayName||currentUser?.username||'个人账号';$('#sidebar-display').textContent=name;$('#sidebar-initial').textContent=[...name][0];if(mustChange){showPassword(true);return;}
   if (continueWorkbookAuthorization()) return;
-  const ref=new URLSearchParams(location.search).get('material');
+  const address=new URLSearchParams(location.search);
+  const ref=address.get('material');
+  const taskRef=address.get('task');
+  const shared=address.get('partner_source');
   if(ref&&/^[a-f0-9-]{36}$/.test(ref)){
     showWorkspace('materials');
     try{await materials.openLink(ref);}catch(err){notify(err.message);}
-  }else showWorkspace('work');
+  } else {
+    showWorkspace('work');
+    const notice=address.get('partner_notice');
+    if (/^[a-f0-9-]{36}$/.test(taskRef??'')) {
+      try { const result=await api('v1/tasks/'+taskRef); details(result.task); } catch(error) {notify(error.message);}
+    } else if (/^[a-f0-9-]{36}:(?:task|material):[a-f0-9-]{36}$/.test(shared??'')) {
+      const [partner,source,id]=shared.split(':');
+      partnerHomeChoice=partner;
+      openPartnerHome();
+      void openSharedItem('work-partners/'+partner+'/source/'+source+'/'+id);
+    } else if (notice==='requests') managePartners();
+    else if (/^[a-f0-9-]{36}:[1-9]\d{0,15}$/.test(notice??'')) {
+      const [partner,event]=notice.split(':');
+      partnerHomeChoice=partner;
+      openPartnerHome();
+      void openPartnerUpdate(partner,event);
+    }
+    if (notice) {
+      const cleaned=new URL(location.href);
+      cleaned.searchParams.delete('partner_notice');
+      history.replaceState(null,'',cleaned);
+    }
+  }
+  void syncAndroidNotice();
 }
 const authTabs = ['login', 'register'].map(name => $('#auth-' + name + '-tab'));
 const authCopy = {
@@ -450,6 +480,9 @@ function clearPartnerState() {
   partnerView=null;
   $('#partner-links').replaceChildren();
   clearPartnerBoard();
+  $('#partner-update-content').replaceChildren();
+  $('#partner-notice-settings').hidden=true;
+  partnerNoticeEnabled=false;
   $('#partner-status').textContent='';
   $('#partner-code').value='';
   $('#partner-code-panel').hidden=true;
@@ -570,7 +603,9 @@ function renderPartnerHome(data) {
     for (const event of preview.updates.slice(0,6)) {
       const row=partnerNode('li','');
       const detail=labels[event.action]+(event.source==='task'?'事项':'资料');
-      row.append(partnerNode('strong',event.title||detail),partnerNode('p',
+      const link=partnerNode('button',event.title||detail,'quiet partner-event-link');
+      link.onclick=()=>openPartnerUpdate(preview.id,event.id);
+      row.append(link,partnerNode('p',
         (event.unread?'未读 · ':'')+detail+' · '+formatting.format(event.at),event.unread?'small partner-event-unread':'small muted'));
       events.append(row);
     }
@@ -583,6 +618,62 @@ function renderPartnerHome(data) {
     region.append(rows.length?entries:partnerNode('p','暂无记录','small muted'));
   }
 }
+
+const partnerNoticeControl=$('#partner-notice-toggle');
+let partnerNoticeEnabled=false;
+async function syncAndroidNotice(operation='sync') {
+  const owner=currentUser?.id;
+  if (!androidNoticeSupported||!owner||mustChange) return;
+  const status=$('#partner-notice-status');
+  try {
+    const state=await nativeRequest('partner-notice',{owner,operation,enabled:!partnerNoticeEnabled});
+    if (currentUser?.id!==owner||!state||typeof state.enabled!=='boolean') return;
+    partnerNoticeEnabled=state.enabled;
+    $('#partner-notice-settings').hidden=false;
+    partnerNoticeControl.textContent=state.enabled?'关闭 Android 提醒':'开启 Android 提醒';
+    status.textContent=state.scheduled?'手机会在后台定期检查新动态。锁屏和省电策略可能延后提醒。'
+      : state.enabled&&!state.permitted?'请在 Android 系统设置中允许掌心工作簿发送通知。'
+      : state.enabled?'当前设备暂未安排后台提醒。':'开启后，可在应用不在前台时收到提醒。';
+  } catch(error) {
+    if (currentUser?.id===owner) status.textContent='暂时无法读取 Android 提醒状态';
+  }
+}
+partnerNoticeControl.onclick=async()=>{
+  partnerNoticeControl.disabled=true;
+  try { await syncAndroidNotice('toggle'); }
+  finally { partnerNoticeControl.disabled=false; }
+};
+window.addEventListener('palm-work-native-ready',()=>syncAndroidNotice());
+
+let updateRevision=0, displayedSharedPartner=null;
+async function openSharedItem(route) {
+  const dialog=$('#partner-update-dialog');
+  const content=$('#partner-update-content');
+  const owner=currentUser?.id;
+  const request=++updateRevision;
+  displayedSharedPartner=null;
+  if (dialog.open) dialog.close();
+  content.textContent='正在读取记录…';
+  openDialog('#partner-update-dialog');
+  try {
+    const result=await api(route);
+    if (!dialog.open||owner!==currentUser?.id||request!==updateRevision) return;
+    if (!result.item) {content.textContent='相关记录已移除。';return;}
+    displayedSharedPartner=route.split('/')[1];
+    const entry=partnerEntry(result.item);
+    entry.open=true;
+    content.replaceChildren(entry);
+  } catch(error) {
+    if (dialog.open&&owner===currentUser?.id&&request===updateRevision) content.textContent=error.message;
+  }
+}
+const openPartnerUpdate=(id,event)=>openSharedItem('work-partners/'+encodeURIComponent(id)+'/updates/'+encodeURIComponent(event));
+$('#partner-update-dialog').addEventListener('close',()=>{
+  if (!$('#partner-update-dialog').open) {
+    displayedSharedPartner=null;
+    $('#partner-update-content').replaceChildren();
+  }
+});
 
 async function refreshPartnerHome() {
   clearTimeout(partnerHomeTimer);
@@ -597,7 +688,9 @@ async function refreshPartnerHome() {
     if (!current()) return;
     error.textContent='';
     if (partnerView&&!data.partners.some(link=>link.id===partnerView.id)) partnerDialog.close();
-    const newest=Math.max(0,...data.partners.map(link=>link.latest));
+    if (reportContext?.partner&&!data.partners.some(link=>link.id===reportContext.partner)) reportDialog.close();
+    if (displayedSharedPartner&&!data.partners.some(link=>link.id===displayedSharedPartner)) $('#partner-update-dialog').close();
+    const newest=Math.max(0,...data.partners.filter(link=>!link.muted).map(link=>link.latest));
     if (lastPartnerNotice && (newest>lastPartnerNotice.newest||data.pending>lastPartnerNotice.pending)
       && !document.hidden && $('#toast').hidden && !document.querySelector('dialog[open]')) {
       notify('亲密号有新动态',openPartnerHome,'查看亲密号');
@@ -652,7 +745,13 @@ async function refreshPartners() {
         button.onclick=()=>fn(button);
         actions.append(button);
       };
-      if (link.accepted_at) action('工作看板',()=>openPartnerWork(link.id,caption));
+      if (link.accepted_at) {
+        action('工作看板',()=>openPartnerWork(link.id,caption));
+        action(link.muted?'恢复提醒':'静音提醒',button=>partnerAction(button,async()=>{
+          await api('work-partners/'+link.id+'/notice-settings',{method:'POST',body:{muted:!link.muted}});
+          return link.muted?'已恢复对方的更新提醒':'已静音，更新仍会显示在工作首页';
+        }));
+      }
       if (!link.accepted_at&&link.outgoing&&link.username) action('确认绑定',button=>{
         if (!confirm('确认与 '+caption+' 绑定并双向共享工作内容？')) return;
         return partnerAction(button,async()=>{
@@ -757,7 +856,7 @@ function clearPartnerBoard() {
 }
 
 function openPartnerWork(id,caption,type='all') {
-  partnerView={id,page:0,total:0,query:null,period:'month',anchor:nowDate(),type:type==='tasks'?'all':type,project:null};
+  partnerView={id,caption,page:0,total:0,query:null,period:'month',anchor:nowDate(),type:type==='tasks'?'all':type,project:null};
   clearPartnerBoard();
   $('#partner-work-title').textContent=caption+'的工作看板';
   openDialog('#partner-work-dialog');
@@ -900,13 +999,117 @@ partnerDialog.addEventListener('close',()=>{
   clearPartnerBoard();
 });
 
+const reportDialog=$('#work-report-dialog');
+let reportContext=null, reportRevision=0;
+
+function datesForReport(kind,anchor) {
+  if (kind==='month') {
+    const first=archiveMonth(anchor);
+    return [first,dayOffset(archiveMonth(first,1),-1)];
+  }
+  const weekday=new Date(anchor+'T12:00:00Z').getUTCDay();
+  const monday=dayOffset(anchor,-((weekday+6)%7));
+  return [monday,dayOffset(monday,6)];
+}
+
+function setReportPeriod(from,to,kind) {
+  $('#work-report-from').value=from;
+  $('#work-report-to').value=to;
+  $('#work-report-kind').value=kind;
+}
+
+function clearWorkReport() {
+  reportContext=null;
+  reportRevision++;
+  $('#work-report-text').value='';
+  $('#work-report-status').textContent='';
+  $('#work-report-copy').disabled=true;
+  $('#work-report-scope').textContent='';
+  $('#work-report-project').value='';
+}
+
+function openWorkReport({partner=null,caption='我的工作',period='month',from,to,project=null}={}) {
+  clearWorkReport();
+  reportContext={partner,project,caption};
+  $('#work-report-scope').textContent=caption+(project===null?'':project?' · '+project:' · 待整理资料');
+  $('#work-report-project').value=project??'';
+  setReportPeriod(from,to,period==='custom'?'report':period);
+  openDialog('#work-report-dialog');
+  void generateWorkReport();
+}
+
+async function generateWorkReport() {
+  const context=reportContext;
+  if (!context||!reportDialog.open) return;
+  const request=++reportRevision;
+  const status=$('#work-report-status');
+  const from=$('#work-report-from').value,to=$('#work-report-to').value;
+  if (!from||!to||from>to) {status.textContent='请选择有效的起止日期。';return;}
+  const query=new URLSearchParams({from,to,kind:$('#work-report-kind').value});
+  const chosen=$('#work-report-project').value.trim();
+  if (chosen||context.project==='') query.set('project',chosen);
+  const route=context.partner?'work-partners/'+encodeURIComponent(context.partner)+'/report':'work-report';
+  status.textContent='正在整理周期内的事项和资料…';
+  try {
+    const result=await api(route+'?'+query);
+    if (request!==reportRevision||!reportDialog.open) return;
+    $('#work-report-text').value=result.text;
+    $('#work-report-copy').disabled=false;
+    status.textContent='可编辑正文，复制时会一并保留出处链接。';
+  } catch(error) {
+    if (request===reportRevision&&reportDialog.open) {
+      if (error.status===404) {
+        $('#work-report-text').value='';
+        $('#work-report-copy').disabled=true;
+      }
+      status.textContent=error.message;
+    }
+  }
+}
+
+$('#work-report-form').onsubmit=event=>{event.preventDefault();void generateWorkReport();};
+for (const kind of ['week','month']) {
+  $('#work-report-this-'+kind).onclick=()=>{
+    setReportPeriod(...datesForReport(kind,nowDate()),kind);
+    void generateWorkReport();
+  };
+}
+$('#work-report-copy').onclick=async()=>{
+  const input=$('#work-report-text');
+  const request=reportRevision;
+  try {
+    await navigator.clipboard.writeText(input.value);
+    if (request===reportRevision&&reportDialog.open) $('#work-report-status').textContent='汇报已复制。';
+  } catch {
+    if (request!==reportRevision||!reportDialog.open) return;
+    input.focus();
+    input.select();
+    $('#work-report-status').textContent='已选中正文，可手动复制。';
+  }
+};
+reportDialog.addEventListener('close',()=>{if(!reportDialog.open)clearWorkReport();});
+$('#partner-report').onclick=()=>{
+  if (!partnerView) return;
+  const [from,to]=boardPeriod();
+  if (from&&to&&from<=to) openWorkReport({partner:partnerView.id,caption:partnerView.caption,from,to,period:partnerView.period,project:partnerView.project});
+};
+$('#own-report').onclick=()=>{
+  const year=$('#material-year').value||nowDate().slice(0,4);
+  const month=$('#material-month').value;
+  const project=$('#material-project-filter').value||null;
+  if (month||year===nowDate().slice(0,4)) {
+    const [from,to]=datesForReport('month',month?year+'-'+month+'-01':nowDate());
+    openWorkReport({from,to,project});
+  } else openWorkReport({from:year+'-01-01',to:year+'-12-31',period:'custom',project});
+};
+
 async function integrationStatus(){
   const {tokens}=await api('integration');
   const labels={read:'事项只读',write:'事项读写',review:'总结只读'};
   $('#integration-status').textContent=tokens.length?'已启用 '+[...new Set(tokens.map(token=>token.client?'掌心助理一键授权':labels[token.scope]))].join('、'):'尚未启用联动令牌';
 }
 $('#sidebar-account').onclick=()=>$('#settings-button').click();
-$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';showWorkspace('account',true);void refreshPartners();try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
+$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';showWorkspace('account',true);void refreshPartners();void syncAndroidNotice();try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
 $('#generate-token').onclick=async e=>{if(!confirm('生成新令牌后，同类旧令牌会立即失效。继续吗？'))return;e.currentTarget.disabled=true;try{const r=await api('integration',{method:'POST',body:{scope:$('#integration-scope').value}});$('#integration-token').value=r.token;$('#token-panel').hidden=false;await integrationStatus();}catch(err){$('#settings-error').textContent=err.message;}finally{$('#generate-token').disabled=false;}};
 $('#revoke-token').onclick=async()=>{try{await api('integration/revoke',{method:'POST',body:{scope:$('#integration-scope').value}});$('#token-panel').hidden=true;$('#integration-token').value='';await integrationStatus();notify('联动令牌已撤销');}catch(e){$('#settings-error').textContent=e.message;}};
 function showPassword(forced=false){$('#password-form').reset();$('#password-heading').textContent=forced?'首次使用，请设置新密码':'修改访问密码';$('#password-close').hidden=forced;openDialog('#password-dialog');}
