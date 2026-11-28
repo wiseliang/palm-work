@@ -66,6 +66,24 @@ location ^~ /palm-work/ {
     proxy_set_header X-Forwarded-Proto $scheme;
     client_max_body_size 128k;
     proxy_read_timeout 195s;
+    location ~* ^/palm-work/api/v1/oauth(?:/|$) {
+        access_log off;
+        error_log /var/log/nginx/palm-work-oauth_error.log crit;
+        client_max_body_size 4k;
+        rewrite ^/palm-work(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:4538;
+    }
+    location ~ "^/palm-work/api/materials/transfers/[a-f0-9-]{36}$" {
+        client_max_body_size 2m;
+        proxy_http_version 1.1;
+        rewrite ^/palm-work(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:4538;
+    }
+    location ~ "^/palm-work/api/materials/export-jobs/[a-f0-9-]{36}/download$" {
+        proxy_buffering off;
+        rewrite ^/palm-work(/.*)$ $1 break;
+        proxy_pass http://127.0.0.1:4538;
+    }
     location ~ ^/palm-work/api/materials/(?:[a-f0-9-]+/)?upload$ {
         client_max_body_size 76m;
         proxy_request_buffering off;

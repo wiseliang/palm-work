@@ -5,32 +5,43 @@ import {fileURLToPath} from 'node:url';
 import {openStore,fail} from './store.mjs';
 import {installAuth} from './auth.mjs';
 import {installMaterials} from './materials.mjs';
+import {transferPatch} from './material-transfers.mjs';
+import {installWorkbookOAuth,prepareWorkbookOAuth,workbookOAuthPath} from './workbook-oauth.mjs';
 
 const materialUpload = req => req.method === 'POST' && /^\/(?:api\/)?materials(?:\/[^/]+)?\/upload$/i.test(req.path) && req.is('multipart/form-data');
 
+const oauthPost=req=>req.method==='POST'&&/^\/(?:api\/)?v1\/oauth\/(?:consent|token)\/?$/i.test(req.path);
 const root=path.dirname(path.dirname(fileURLToPath(import.meta.url)));
-export function createApp({dataDir=path.join(root,'data'),initialPassword,secure=false,publicUrl,basePath='/palm-work',webDir=path.join(root,'web')}={}){
+export function createApp({dataDir=path.join(root,'data'),initialPassword,secure=false,publicUrl,basePath='/palm-work',webDir=path.join(root,'web'),materialCloud,workbookOAuthSecret=process.env.PALM_WORK_OAUTH_CLIENT_SECRET}={}){
   const store=openStore(dataDir),{db}=store;
+  prepareWorkbookOAuth(db);
   const app=express();app.disable('x-powered-by');
   app.set('trust proxy','loopback');
   app.use((req,res,next)=>{
-    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});
+    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});
     if(/^\/api\//i.test(req.path)&&!['GET','HEAD'].includes(req.method)){
-      if(!req.is('application/json')&&!materialUpload(req))return res.status(415).json({error:'请求必须为JSON'});
+      if (oauthPost(req)) {
+        if (!req.is('application/x-www-form-urlencoded')) return res.status(415).json({error:'invalid_request'});
+      } else if(!req.is('application/json')&&!materialUpload(req)&&!transferPatch(req))return res.status(415).json({error:'请求必须为JSON'});
       if(req.headers.origin){const expected=publicUrl?new URL(publicUrl).origin:`${secure?'https':'http'}://${req.get('host')}`;if(req.headers.origin!==expected)return res.status(403).json({error:'请求来源无效'});}
     }
     next();
   });
   app.use(express.json({limit:'64kb',strict:true}));
-  app.use('/api',(req,_res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!materialUpload(req)&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))fail(400,'请求内容必须为JSON对象');next();});
-  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.2.0'}));
+  app.use(workbookOAuthPath,express.urlencoded({extended:false,limit:'4kb',parameterLimit:12}));
+  app.use('/api',(req,_res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!materialUpload(req)&&!transferPatch(req)&&!oauthPost(req)&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))fail(400,'请求内容必须为JSON对象');next();});
+  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.9.0'}));
   const auth=installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,basePath});
+  installWorkbookOAuth(app,db,{basePath,secure,secret:workbookOAuthSecret,auth});
   app.use('/api',auth);
-  installMaterials(app, db, store, dataDir);
+  const closeMaterials=installMaterials(app, db, store, dataDir, materialCloud, publicUrl);
   app.get('/api/v1/tasks',(req,res)=>res.json({tasks:store.list(req.query,req.user.id)}));
   app.post('/api/v1/tasks',(req,res)=>{const result=store.create(req.body,req.user.id);res.status(result.duplicate?200:201).json(result);});
   app.get('/api/v1/tasks/:id',(req,res)=>res.json({task:store.get(req.params.id,req.user.id)}));
-  app.patch('/api/v1/tasks/:id',(req,res)=>res.json({task:store.update(req.params.id,req.body,req.user.id)}));
+  app.patch('/api/v1/tasks/:id',(req,res)=>{
+    if(req.integration&&req.body.action==='delete')fail(403,'请在工作簿内删除待办');
+    res.json({task:store.update(req.params.id,req.body,req.user.id)});
+  });
   app.get('/api/v1/changes',(req,res)=>{
     const after=Number(req.query.after??0);if(!Number.isSafeInteger(after)||after<0)fail(400,'变更游标无效');
     const changes=db.prepare('SELECT seq,task_id,at,action,snapshot FROM changes WHERE user_id=? AND seq>? ORDER BY seq LIMIT 200').all(req.user.id,after).map(c=>({...c,snapshot:JSON.parse(c.snapshot)}));
@@ -52,6 +63,6 @@ export function createApp({dataDir=path.join(root,'data'),initialPassword,secure
   });
   app.use('/api',(_req,res)=>res.status(404).json({error:'接口不存在'}));
   app.use(express.static(webDir,{etag:false,maxAge:0}));
-  app.use((err,_req,res,_next)=>{if(res.headersSent)return;const status=err.status??500;res.status(status).json({error:status>=500?'服务器处理失败，请稍后重试':err.type==='entity.parse.failed'?'JSON格式无效':err.message});if(status>=500)console.error(err.stack);});
-  return {app,store,close:()=>store.close()};
+  app.use((err,_req,res,_next)=>{if(res.headersSent)return;const status=err.status??500;res.status(status).json({error:status>=500&&!err.publicMessage?'服务器处理失败，请稍后重试':err.type==='entity.parse.failed'?'JSON格式无效':err.message});if(status>=500)console.error(err.stack);});
+  return {app,store,close:()=>{closeMaterials();store.close();}};
 }

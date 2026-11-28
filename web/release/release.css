@@ -1,21 +1,21 @@
 :root {
   color-scheme: light;
-  --canvas: #f2f5f9;
+  --canvas: #f7f8f3;
   --paper: #fff;
-  --ink: #203249;
-  --muted: #4b647b;
-  --navy: #18354f;
-  --blue: #235fa5;
-  --rule: #d4e0ea;
-  font: 16px/1.7 system-ui, "PingFang SC", "Microsoft YaHei", sans-serif;
+  --ink: #192520;
+  --muted: #52635a;
+  --deep: #173f34;
+  --accent: #215747;
+  --rule: #dce4da;
+  font: 16px/1.7 "Noto Sans CJK SC", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
   color: var(--ink);
   background: var(--canvas);
 }
 
 * { box-sizing: border-box; }
 body { margin: 0; }
-a { color: var(--blue); text-underline-offset: .24em; }
-a:focus-visible { outline: 3px solid #76a8df; outline-offset: 4px; }
+a { color: var(--accent); text-underline-offset: .24em; }
+a:focus-visible { outline: 3px solid #397a65; outline-offset: 4px; }
 h1, h2, h3, p, figure, dl { margin: 0; }
 h1, h2, h3 { line-height: 1.28; }
 h1 { font-size: clamp(2rem, 5.8vw, 3.6rem); letter-spacing: -.035em; }
@@ -40,7 +40,7 @@ h3 { font-size: 1.15rem; }
   height: 32px;
   border-radius: 9px;
   color: #fff;
-  background: var(--blue);
+  background: var(--accent);
 }
 .site-nav { display: flex; flex-wrap: wrap; gap: 7px 20px; font-size: .9rem; }
 .site-nav a { display: grid; align-items: center; min-height: 35px; }
@@ -53,12 +53,12 @@ h3 { font-size: 1.15rem; }
   gap: clamp(24px, 6vw, 75px);
   padding: clamp(26px, 6vw, 68px);
   color: #fff;
-  background: var(--navy);
-  border-radius: 20px;
+  background: var(--deep);
+  border-radius: 11px;
 }
 .release-copy { min-width: 0; }
 .version { font-size: .88rem; color: var(--muted); margin-bottom: 10px; }
-.release-hero .version, .release-hero .support, .release-hero figcaption { color: #c9e0f4; }
+.release-hero .version, .release-hero .support, .release-hero figcaption { color: #d0e5d8; }
 .standfirst { max-width: 31em; font-size: clamp(1.02rem, 2.4vw, 1.18rem); margin-top: 14px; }
 .actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 24px; }
 .button {
@@ -72,12 +72,12 @@ h3 { font-size: 1.15rem; }
   text-decoration: none;
   font-weight: 650;
 }
-.button-primary { color: var(--navy); background: #e5f1ff; }
+.button-primary { color: var(--deep); background: #e5efe7; }
 .button-primary:hover { background: #fff; }
-.button-outline { color: #fff; border-color: #a6c4df; }
-.button-outline:hover { background: #294e70; }
+.button-outline { color: #fff; border-color: #a8c5b4; }
+.button-outline:hover { background: #2c5a49; }
 .button-quiet { border-color: var(--rule); background: var(--paper); }
-.button-quiet:hover { border-color: var(--blue); }
+.button-quiet:hover { border-color: var(--accent); }
 .support { margin-top: 11px; font-size: .84rem; }
 .hero-figure { width: min(100%, 266px); justify-self: center; }
 .hero-figure img, .instruction-figure img { display: block; width: 100%; height: auto; background: var(--paper); }
@@ -88,7 +88,7 @@ figcaption { margin-top: 9px; color: var(--muted); font-size: .84rem; }
 .workflow { padding-block: 36px; }
 .workflow-list { list-style: none; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 22px; margin: 18px 0 0; padding: 0; }
 .workflow-list li { padding-top: 12px; border-top: 2px solid var(--rule); min-width: 0; }
-.step-tag { display: inline-block; color: var(--blue); font-size: .82rem; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
+.step-tag { display: inline-block; color: var(--accent); font-size: .82rem; font-weight: 750; font-variant-numeric: tabular-nums; letter-spacing: .04em; }
 .workflow-list h3 { margin-top: 6px; }
 .workflow-list p { margin: 8px 0; color: var(--muted); }
 .release-details {
@@ -133,7 +133,7 @@ figcaption { margin-top: 9px; color: var(--muted); font-size: .84rem; }
 .instruction-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(155px, .75fr); align-items: start; gap: 16px 23px; }
 .instruction-figure { width: min(100%, 270px); justify-self: center; }
 .instruction-figure img { border: 1px solid var(--rule); border-radius: 9px; }
-.note { margin-top: 12px; padding: 8px 11px; border-left: 3px solid #7ca6d3; background: #edf4fb; color: #334f69; }
+.note { margin-top: 12px; padding: 8px 11px; border-left: 3px solid #84a994; background: #edf5ee; color: #355849; }
 .note + p { margin-top: 10px; }
 .package-list { margin: 14px 0; }
 .package-list div { padding: 7px 0; border-top: 1px solid var(--rule); }

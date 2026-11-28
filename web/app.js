@@ -1,58 +1,218 @@
 import { setupMaterials } from './materials.js';
 const $=s=>document.querySelector(s);
+const androidVersion = navigator.userAgent.match(/\bPalmWork\/([0-9.]+)/)?.[1];
+if (androidVersion) {
+  document.documentElement.classList.add('android-shell');
+  $('.version-caption').textContent = '掌心工作簿 ' + androidVersion + ' · 日期按北京时间';
+}
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nowDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
-let selected=nowDate(),kind='todo',archive=false,tasks=[],editing=null,requestId=0,mustChange=false,toastTimer,downloadUrl,authEpoch=0,currentUser=null;
-function notify(message){$('#toast').textContent=message;$('#toast').hidden=false;clearTimeout(toastTimer);toastTimer=setTimeout(()=>$('#toast').hidden=true,4000);}
-async function api(route,{method='GET',body,raw=false}={}){
+let selected=nowDate(),kind='todo',archive=false,tasks=[],upcoming=[],editing=null,requestId=0,mustChange=false,toastTimer,downloadUrl,authEpoch=0,currentUser=null;
+function notify(message, followup){
+  const toast=$('#toast'), action=$('#toast-action');
+  $('#toast-message').textContent=message;
+  action.hidden=!followup;
+  action.onclick=followup?()=>{toast.hidden=true;followup();}:null;
+  toast.hidden=false;
+  clearTimeout(toastTimer);
+  toastTimer=setTimeout(()=>{toast.hidden=true;action.onclick=null;},followup?7500:4000);
+}
+function sendWithProgress(route,method,headers,body,progress) {
+  return new Promise((resolve,reject)=>{
+    const request = new XMLHttpRequest();
+    request.open(method,route);
+    for (const [name,value] of Object.entries(headers)) request.setRequestHeader(name,value);
+    request.responseType = 'json';
+    request.timeout = 180000;
+    request.upload.onprogress = event => {if(event.lengthComputable)progress(event.loaded,event.total);};
+    request.onload = () => resolve({status:request.status,ok:request.status>=200&&request.status<300,
+      headers:{get:name=>request.getResponseHeader(name)},json:async()=>request.response??{}});
+    request.onerror = request.ontimeout = request.onabort = () => reject(Error('传输中断，请重试'));
+    request.send(body);
+  });
+}
+async function api(route,{method='GET',body,raw=false,headers={},signal,progress}={}){
   const epoch=authEpoch;
   const multipart = body instanceof FormData;
-  const response=await fetch('api/'+route,{method,headers:body&&!multipart?{'Content-Type':'application/json'}:undefined,body:multipart?body:body?JSON.stringify(body):undefined,cache:'no-store'});
+  const binary = body instanceof Blob;
+  const wireBody = multipart||binary?body:body?JSON.stringify(body):undefined;
+  const wireHeaders = {...(body&&!multipart&&!binary?{'Content-Type':'application/json'}:{}),...headers};
+  const response = progress ? await sendWithProgress('api/'+route,method,wireHeaders,wireBody,progress)
+    : await fetch('api/'+route,{method,headers:wireHeaders,body:wireBody,cache:'no-store',signal});
   const data=raw&&response.ok?null:await response.json().catch(()=>({error:'网络请求失败，请稍后重试'}));
   if(epoch!==authEpoch)throw Error('账号已切换，请重新操作');
   if(response.ok&&currentUser&&!['login','register','recover','session'].includes(route)&&response.headers.get('X-Palm-User')!==currentUser.id){logoutUI();throw Error('账号已在其他页面切换，请重新登录');}
-  if(!response.ok){if(response.status===401&&!['login','register','recover'].includes(route)){logoutUI();}throw Error(data.error??'网络请求失败，请稍后重试');}
+  if(!response.ok){if(response.status===401&&!['login','register','recover'].includes(route)){logoutUI();}throw Object.assign(Error(data.error??'网络请求失败，请稍后重试'),{status:response.status});}
   return raw?response:data;
 }
 function logoutUI(){
   materials.reset();
-  authEpoch++;requestId++;currentUser=null;mustChange=false;tasks=[];editing=null;
-  $('#task-list').replaceChildren();$('#detail-body').replaceChildren();$('#app-view').hidden=true;$('#login-view').hidden=false;
+  authEpoch++;requestId++;currentUser=null;mustChange=false;tasks=[];upcoming=[];editing=null;archive=false;kind='todo';selected=nowDate();
+  $('#task-list').replaceChildren();$('#upcoming-list').replaceChildren();$('#sidebar-display').textContent='';$('#detail-body').replaceChildren();$('#app-view').hidden=true;$('#login-view').hidden=false;
   for(const d of document.querySelectorAll('dialog'))d.close();
   for(const button of document.querySelectorAll('[data-password]')){$('#'+button.dataset.password).type='password';button.textContent='显示';button.setAttribute('aria-label','显示密码');}
   for(const id of ['#task-form','#password-form','#register-form','#recover-form'])$(id).reset();
+  $('#archive-search').value='';archivePeriod='month';archiveAnchor=nowDate();$('#toast-action').onclick=null;
   $('#integration-token').value='';$('#saved-recovery-code').value='';$('#token-panel').hidden=true;$('#login-password').value='';$('#account-name').textContent='';$('#account-username').textContent='';
   if(downloadUrl)URL.revokeObjectURL(downloadUrl);downloadUrl=null;$('#download-link').hidden=true;$('#toast').hidden=true;authMode('login');
 }
 function openDialog(id){const d=$(id);d.querySelector('.form-error')?.replaceChildren();d.showModal();}
 document.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',()=>b.closest('dialog').close()));
-$('#selected-date').value=selected;
+let archivePeriod='month', archiveAnchor=nowDate();
 const monthStart=()=>nowDate().slice(0,7)+'-01';
 $('#archive-from').value=monthStart();$('#archive-to').value=nowDate();$('#export-from').value=monthStart();$('#export-to').value=nowDate();
+const dayOffset=(date,days)=>new Date(new Date(date+'T12:00:00Z').getTime()+days*86400000).toISOString().slice(0,10);
+
+function showWorkspace(view, focus=false){
+  const workView=view==='work'||view==='archive';
+  const materialView=view==='materials'||view==='review';
+  if(archive&&view!=='archive'){tasks=[];upcoming=[];}
+  archive=view==='archive';
+  $('#work-workspace').hidden=!workView;
+  $('#account-workspace').hidden=view!=='account';
+  $('#archive-button').hidden=archive;
+  $('#archive-export-button').hidden=!archive;
+  materials.setView(materialView?view:null);
+  for(const [id,name] of [['nav-work','work'],['nav-materials','materials'],['nav-review','review'],['settings-button','account']]){
+    const button=$('#'+id);
+    if(name===(workView?'work':view))button.setAttribute('aria-current','page');
+    else button.removeAttribute('aria-current');
+  }
+  const headingId=workView?'day-title':materialView?'materials-title':'account-title';
+  $('#skip-content').href='#'+headingId;
+  if(workView){render();load();}
+  else requestId++;
+  if(focus){window.scrollTo(0,0);$('#'+headingId).focus();}
+}
+
+function renderContext(){
+  if(archive)return;
+  const weekDays=$('#week-days');
+  if(weekDays.dataset.selected!==selected){
+    const weekday=new Date(selected+'T12:00:00Z').getUTCDay();
+    const monday=dayOffset(selected,-((weekday+6)%7));
+    weekDays.innerHTML=Array.from({length:7},(_,index)=>{
+      const date=dayOffset(monday,index);
+      return `<div><span>${'一二三四五六日'[index]}</span><button type="button" data-week-date="${date}" aria-label="${date}" aria-pressed="${date===selected}">${Number(date.slice(-2))}</button></div>`;
+    }).join('');
+    weekDays.dataset.selected=selected;
+  }
+  const shortDate=new Intl.DateTimeFormat('zh-CN',{timeZone:'UTC',month:'short',day:'numeric'});
+  $('#upcoming-list').innerHTML=upcoming.map(t=>`<button type="button" data-upcoming="${escape(t.id)}"><span>${shortDate.format(new Date(t.planned_date+'T12:00:00Z'))}</span><strong>${escape(t.title)}</strong></button>`).join('');
+  $('#upcoming-panel').hidden=upcoming.length===0;
+  $('#work-context').hidden=upcoming.length===0;
+  $('#work-grid').classList.toggle('without-context', !upcoming.length);
+}
+
+function archiveMonth(date, amount=0){
+  const value=new Date(date.slice(0,7)+'-01T12:00:00Z');
+  value.setUTCMonth(value.getUTCMonth()+amount);
+  return value.toISOString().slice(0,10);
+}
+const beijingDate=value=>new Intl.DateTimeFormat('en-CA',{year:'numeric',month:'2-digit',day:'2-digit',timeZone:'Asia/Shanghai'}).format(new Date(value));
+const shortArchiveDate=date=>Number(date.slice(5,7))+' 月 '+Number(date.slice(8))+' 日';
+
+function updateArchiveControls(){
+  const custom=archivePeriod==='custom';
+  $('#archive-range').hidden=!custom;
+  for(const button of ['previous','next','current'])$('#archive-'+button).hidden=custom;
+  for(const period of ['week','month','custom'])$('#archive-'+period).setAttribute('aria-pressed',String(period===archivePeriod));
+  if(custom){$('#archive-period-label').textContent='';return;}
+  const monday=dayOffset(archiveAnchor,-((new Date(archiveAnchor+'T12:00:00Z').getUTCDay()+6)%7));
+  const from=archivePeriod==='week'?monday:archiveMonth(archiveAnchor);
+  const to=archivePeriod==='week'?dayOffset(monday,6):dayOffset(archiveMonth(archiveAnchor,1),-1);
+  $('#archive-from').value=from;
+  $('#archive-to').value=to;
+  $('#archive-period-label').textContent=archivePeriod==='week'
+    ? shortArchiveDate(from)+' 至 '+shortArchiveDate(to)
+    : Number(from.slice(0,4))+' 年 '+Number(from.slice(5,7))+' 月';
+}
+
+function openRecentArchive(archivedAt){
+  archiveAnchor=beijingDate(archivedAt);
+  if(archivePeriod==='custom')archivePeriod='month';
+  $('#archive-search').value='';
+  tasks=[];
+  showWorkspace('archive',true);
+}
+
 function heading(){
   const d=new Date(selected+'T12:00:00+08:00');
-  $('#date-caption').textContent=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'long',day:'numeric',weekday:'long'}).format(d);
-  $('#day-title').textContent=archive?'归档记录':selected===nowDate()?'今天的工作':'这一天的工作';
-  $('#date-controls').hidden=archive;$('#tabs').hidden=archive;$('#archive-controls').hidden=!archive;$('#back-today').hidden=!archive;$('#new-task').hidden=archive;
-  $('#list-caption').textContent=archive?'按归档日期查询，可恢复事项':'所选日期及此前未完成的事项';
-  $('#today-button').hidden=archive||selected===nowDate();
+  const dayName=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',weekday:'long'}).format(d);
+  $('#day-number').textContent=selected.slice(-2);
+  $('#day-month').textContent=selected.slice(0,4)+' 年 '+Number(selected.slice(5,7))+' 月';
+  $('#date-caption').textContent=dayName+(selected===nowDate()?' · 今天':'');
+  $('#day-title').textContent=archive?'工作归档':selected===nowDate()?'今天的工作':'这一天的工作';
+  $('#date-controls').hidden=archive;$('#tabs').hidden=archive;$('#archive-controls').hidden=!archive;
+  if(archive)updateArchiveControls();
+  $('#work-context').hidden=archive||upcoming.length===0;
+  $('#work-grid').classList.toggle('without-context', archive||!upcoming.length);
+  $('#back-today').hidden=!archive;$('#new-task').hidden=archive;
+  $('#list-caption').textContent=archive?'按归档日期查找已完成的事项。':'';
+  $('#list-caption').hidden=!archive;
+  $('#today-button').hidden=selected===nowDate();
+}
+
+function taskRow(t){
+  const overdue=!archive&&t.planned_date<nowDate()&&t.kind==='todo';
+  const completeLabel=t.kind==='report'?'已汇报并归档':t.needs_report?'完成，转待汇报':'完成并归档';
+  const checkbox=archive?`<span class="archived-check" aria-hidden="true">✓</span>`:`<button class="task-check" data-action="complete" aria-label="${t.kind==='todo'?'完成':'已汇报'}：${escape(t.title)}"><span aria-hidden="true">✓</span><span>${completeLabel}</span></button>`;
+  return `<article class="task-row" data-id="${escape(t.id)}">${checkbox}<div class="task-main"><button class="task-title" data-action="detail">${escape(t.title)}</button><div class="task-meta">${t.priority==='high'?'<span class="priority">重要</span>':''}${archive||t.planned_date!==selected?`<span>${archive?'计划 ':''}${escape(t.planned_date)}</span>`:''}${overdue?'<span class="overdue">逾期</span>':''}${archive?`<span>${t.kind==='todo'?'待办已完成':'已汇报'}</span>`:''}${t.report_to?`<span>汇报给 ${escape(t.report_to)}</span>`:''}${t.kind==='todo'&&t.needs_report?'<span>完成后待汇报</span>':''}</div></div><button class="quiet task-more" data-action="${archive?'restore':'edit'}" aria-label="${archive?'恢复':'编辑'}：${escape(t.title)}">${archive?'恢复':'编辑'}</button></article>`;
 }
 function render(){
-  heading();$('#todo-count').textContent=tasks.filter(t=>t.kind==='todo').length;$('#report-count').textContent=tasks.filter(t=>t.kind==='report').length;
+  heading();renderContext();
+  $('#todo-count').textContent=tasks.filter(t=>t.kind==='todo').length;$('#report-count').textContent=tasks.filter(t=>t.kind==='report').length;
   for(const tab of document.querySelectorAll('[data-kind]'))tab.setAttribute('aria-selected',String(tab.dataset.kind===kind));
   const items=archive?tasks:tasks.filter(t=>t.kind===kind);
-  $('#task-list').innerHTML=items.length?items.map(t=>{
-    const overdue=!archive&&t.planned_date<nowDate();
-    return `<article class="task-row" data-id="${escape(t.id)}">${archive?'':`<button class="task-check" data-action="complete" aria-label="${t.kind==='todo'?'完成':'已汇报'}：${escape(t.title)}">${t.kind==='report'?'↗':''}</button>`}<div class="task-main"><button class="task-title" data-action="detail">${escape(t.title)}</button>${t.notes?`<p class="task-note">${escape(t.notes)}</p>`:''}<div class="task-meta">${t.priority==='high'?'<span class="priority">重要</span>':''}<span class="${overdue?'overdue':''}">${overdue?'逾期 · ':''}${escape(t.planned_date)}</span>${archive?`<span>${t.kind==='todo'?'待办已完成':'已汇报'}</span>`:''}${t.report_to?`<span>汇报给 ${escape(t.report_to)}</span>`:''}${t.kind==='todo'&&t.needs_report?'<span>完成后待汇报</span>':''}</div></div><button class="quiet task-more" data-action="${archive?'restore':'edit'}" aria-label="${archive?'恢复':'编辑'}：${escape(t.title)}">${archive?'恢复':'编辑'}</button></article>`;
-  }).join(''):`<div class="empty"><strong>${archive?'这段时间还没有归档':kind==='todo'?'清单很清爽':'暂无待汇报事项'}</strong><p>${archive?'换个日期范围查看。':kind==='todo'?'点下方“新增事项”，记下接下来要做的事。':'需要汇报的工作完成后会出现在这里，也可以直接新增。'}</p></div>`;
+  function group(title,rows){
+    return rows.length?`<section class="task-group"><h3>${title}<small>${rows.length} 项</small></h3>${rows.map(taskRow).join('')}</section>`:'';
+  }
+  if(!items.length){
+    $('#task-list').innerHTML=`<div class="empty"><strong>${archive?'这段时间还没有归档':kind==='todo'?'没有待办事项':'暂无待汇报事项'}</strong><p>${archive?'换个日期范围查看。':kind==='todo'?'点「新增事项」，记下接下来要做的事。':'需要汇报的工作完成后会出现在这里。'}</p></div>`;
+    return;
+  }
+  const byDay=new Map();
+  if(archive)for(const task of items){
+    const date=task.archived_at?beijingDate(task.archived_at):task.planned_date;
+    if(!byDay.has(date))byDay.set(date,[]);
+    byDay.get(date).push(task);
+  }
+  $('#task-list').innerHTML=archive?[...byDay].map(([date,rows])=>group(shortArchiveDate(date)+'归档',rows)).join(''):kind==='report'?group('待汇报事项',items):
+    group(selected===nowDate()?'今天到期':'当天到期',items.filter(t=>t.planned_date===selected))+
+    group('此前未完成',items.filter(t=>t.planned_date<selected));
 }
+
 async function load(){
+  if($('#work-workspace').hidden)return;
   heading();const id=++requestId;$('#load-error').hidden=true;
   const query=new URLSearchParams(archive?{status:'archived',basis:'archived',from:$('#archive-from').value,to:$('#archive-to').value,q:$('#archive-search').value}:{status:'active',date:selected});
-  try{const data=await api('v1/tasks?'+query);if(id!==requestId)return;tasks=data.tasks;render();$('#sync-caption').textContent='已从服务器更新 · '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}).format(new Date());}
+  if(!archive){
+    const future=new URLSearchParams({status:'active',from:dayOffset(selected,1),to:dayOffset(selected,14)});
+    api('v1/tasks?'+future).then(data=>{
+      if(id!==requestId)return;
+      upcoming=data.tasks.filter(t=>t.kind==='todo').sort((a,b)=>a.planned_date.localeCompare(b.planned_date)).slice(0,3);
+      renderContext();
+    }).catch(()=>{});
+  }
+  try{const data=await api('v1/tasks?'+query);if(id!==requestId)return;tasks=data.tasks;render();$('#sync-caption').textContent='已更新 · '+new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}).format(new Date());}
   catch(e){if(id!==requestId)return;$('#load-error').textContent=e.message+'。当前列表可能不是最新，请点击刷新。';$('#load-error').hidden=false;$('#sync-caption').textContent='更新失败';}
 }
-async function enter(change=false){mustChange=change;$('#login-view').hidden=true;$('#app-view').hidden=false;if(mustChange)showPassword(true);else await load();}
+const workbookAuthorization=new URLSearchParams(location.search).get('oauth');
+function continueWorkbookAuthorization() {
+  if (mustChange||!currentUser||$('#recovery-dialog').open||
+      !workbookAuthorization||!(/^[A-Za-z0-9_-]{43}$/).test(workbookAuthorization)) return false;
+  location.replace('api/v1/oauth/consent?'+new URLSearchParams({request:workbookAuthorization}));
+  return true;
+}
+
+async function enter(change=false){mustChange=change;$('#login-view').hidden=true;$('#app-view').hidden=false;const name=currentUser?.displayName||currentUser?.username||'个人账号';$('#sidebar-display').textContent=name;$('#sidebar-initial').textContent=[...name][0];if(mustChange){showPassword(true);return;}
+  if (continueWorkbookAuthorization()) return;
+  const ref=new URLSearchParams(location.search).get('material');
+  if(ref&&/^[a-f0-9-]{36}$/.test(ref)){
+    showWorkspace('materials');
+    try{await materials.openLink(ref);}catch(err){notify(err.message);}
+  }else showWorkspace('work');
+}
 const authTabs = ['login', 'register'].map(name => $('#auth-' + name + '-tab'));
 const authCopy = {
   login: ['登录工作簿', '查看你的待办和待汇报。'],
@@ -72,7 +232,7 @@ function authMode(mode) {
   $('.auth-tabs').hidden = mode === 'recover';
   const [title, caption] = authCopy[mode];
   $('#auth-title').textContent = title;
-  $('#auth-caption').textContent = caption;
+  $('#auth-caption').textContent = mode==='login'&&workbookAuthorization?'登录后继续授权给掌心助理。':caption;
 }
 for (const [index, name] of ['login', 'register'].entries()) {
   authTabs[index].onclick = () => authMode(name);
@@ -104,6 +264,7 @@ function showRecovery(code, user = currentUser) {
 }
 recoveryDialog.addEventListener('close', () => {
   $('#saved-recovery-code').value = '';
+  continueWorkbookAuthorization();
 });
 $('#finish-recovery').onclick = () => recoveryDialog.close();
 $('#copy-recovery').onclick = async () => {
@@ -121,7 +282,7 @@ $('#copy-recovery').onclick = async () => {
   }
 };
 async function signedIn(result){
-  authEpoch++;currentUser=result.user;$('#login-password').value='';selected=nowDate();$('#selected-date').value=selected;archive=false;kind='todo';tasks=[];render();
+  authEpoch++;currentUser=result.user;$('#login-password').value='';selected=nowDate();archive=false;kind='todo';tasks=[];render();
   if(result.recoveryCode)showRecovery(result.recoveryCode,result.user);
   await enter(result.mustChange);
 }
@@ -137,13 +298,59 @@ for(const name of ['login','register','recover'])$('#'+name+'-form').addEventLis
   const caption=button.textContent;button.disabled=true;button.textContent=name==='login'?'正在登录…':name==='register'?'正在创建…':'正在重设…';
   try{const result=await api(name,{method:'POST',body});$('#'+name+'-form').reset();await signedIn(result);}catch(err){error.textContent=err.message;}finally{button.disabled=false;button.textContent=caption;}
 });
-function switchDay(amount){const d=new Date(selected+'T12:00:00Z');d.setUTCDate(d.getUTCDate()+amount);selected=d.toISOString().slice(0,10);$('#selected-date').value=selected;tasks=[];render();load();}
-$('#previous-day').onclick=()=>switchDay(-1);$('#next-day').onclick=()=>switchDay(1);
-$('#selected-date').onchange=()=>{if(!$('#selected-date').value)return;selected=$('#selected-date').value;tasks=[];render();load();};
-function goToday(){selected=nowDate();$('#selected-date').value=selected;archive=false;tasks=[];render();load();}
+function selectDay(day){
+  if(!day)return;
+  selected=day;tasks=[];upcoming=[];render();load();
+}
+$('#previous-day').onclick=()=>selectDay(dayOffset(selected,-1));
+$('#next-day').onclick=()=>selectDay(dayOffset(selected,1));
+$('#open-date-picker').onclick=()=>{
+  $('#selected-date').value=selected;
+  openDialog('#work-date-dialog');
+};
+$('#work-date-form').onsubmit=event=>{
+  event.preventDefault();
+  const day=$('#selected-date').value;
+  $('#work-date-dialog').close();
+  selectDay(day);
+};
+function goToday(){
+  const wasArchived=archive;
+  selected=nowDate();tasks=[];upcoming=[];
+  showWorkspace('work',wasArchived);
+}
 $('#today-button').onclick=goToday;$('#back-today').onclick=goToday;$('#refresh-button').onclick=load;
+$('#week-days').onclick=e=>{
+  const day=e.target.closest('[data-week-date]');
+  if(day){
+    selectDay(day.dataset.weekDate);
+    $('#week-days [aria-pressed="true"]').focus({preventScroll:true});
+  }
+};
+$('#upcoming-list').onclick=e=>{
+  const button=e.target.closest('[data-upcoming]');
+  const task=upcoming.find(t=>t.id===button?.dataset.upcoming);
+  if(task)details(task);
+};
 document.querySelectorAll('[data-kind]').forEach(tab=>tab.onclick=()=>{kind=tab.dataset.kind;render();});
-$('#archive-button').onclick=()=>{archive=true;tasks=[];render();load();};$('#archive-refresh').onclick=load;
+$('#nav-work').onclick=()=>{if(archive){tasks=[];upcoming=[];}showWorkspace('work',true);};
+$('#archive-button').onclick=()=>{
+  if(!archive){tasks=[];upcoming=[];archivePeriod='month';archiveAnchor=nowDate();$('#archive-search').value='';}
+  showWorkspace('archive',true);
+};
+$('#nav-materials').onclick=()=>showWorkspace('materials',true);
+$('#nav-review').onclick=()=>showWorkspace('review',true);
+for(const period of ['week','month','custom'])$('#archive-'+period).onclick=()=>{
+  archivePeriod=period;updateArchiveControls();load();
+};
+function shiftArchive(amount){
+  archiveAnchor=archivePeriod==='week'?dayOffset(archiveAnchor,amount*7):archiveMonth(archiveAnchor,amount);
+  load();
+}
+$('#archive-previous').onclick=()=>shiftArchive(-1);
+$('#archive-next').onclick=()=>shiftArchive(1);
+$('#archive-current').onclick=()=>{archiveAnchor=nowDate();load();};
+$('#archive-filter-form').onsubmit=e=>{e.preventDefault();load();};
 function editTask(task=null){
   editing=task;$('#task-form').reset();$('#task-form-title').textContent=task?'编辑事项':'新增事项';$('#task-title').value=task?.title??'';$('#task-date').value=task?.planned_date??selected;$('#task-kind').value=task?.kind??kind;$('#task-kind').disabled=!!task;$('#task-priority').value=task?.priority??'normal';$('#task-needs-report').checked=!!task?.needs_report;$('#task-report-to').value=task?.report_to??'';$('#task-notes').value=task?.notes??'';$('#report-check').hidden=$('#task-kind').value==='report';openDialog('#task-dialog');
 }
@@ -155,23 +362,37 @@ $('#task-form').addEventListener('submit',async e=>{
 });
 async function actionTask(t,action,button){
   if(button)button.disabled=true;
-  try{await api('v1/tasks/'+t.id,{method:'PATCH',body:{version:t.version,action}});$('#detail-dialog').close();notify(action==='restore'?'事项已恢复':t.kind==='todo'&&t.needs_report?'已完成，转入待汇报':'已归档');await load();}
+  try{
+    const {task}=await api('v1/tasks/'+t.id,{method:'PATCH',body:{version:t.version,action}});
+    $('#detail-dialog').close();
+    if(action==='delete')notify('待办已删除，关联资料仍在资料库');
+    else if(action==='restore')notify('事项已恢复');
+    else if(task.status==='archived')notify('事项已归档',()=>openRecentArchive(task.archived_at));
+    else notify('已完成，转入待汇报');
+    await load();
+  }
   catch(e){notify(e.message);if(e.message.includes('刷新'))await load();}finally{if(button)button.disabled=false;}
 }
 function details(t){
   $('#detail-dialog').dataset.taskId = t.id;
   const local=v=>new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});
-  $('#detail-body').innerHTML=`<h3 class="detail-title">${escape(t.title)}</h3><p class="detail-meta">${escape(t.planned_date)} · ${t.kind==='todo'?'待办':'待汇报'} · ${t.status==='archived'?'已归档':'未归档'}</p>${t.report_to?`<p>汇报对象：${escape(t.report_to)}</p>`:''}<p class="detail-notes">${escape(t.notes||'暂无备注')}</p><p class="detail-meta">创建：${escape(local(t.created_at))}${t.completed_at?'<br>完成：'+escape(local(t.completed_at)):''}${t.archived_at?'<br>归档：'+escape(local(t.archived_at)):''}</p><div class="detail-actions"><button class="quiet" id="detail-materials">工作资料</button><button class="primary" id="detail-primary">${t.status==='archived'?'恢复事项':t.kind==='report'?'已汇报，归档':t.needs_report?'完成，转入待汇报':'完成并归档'}</button>${t.status==='active'?'<button class="quiet" id="detail-edit">编辑事项</button>':''}</div>`;
+  $('#detail-body').innerHTML=`<h3 class="detail-title">${escape(t.title)}</h3><p class="detail-meta">${escape(t.planned_date)} · ${t.kind==='todo'?'待办':'待汇报'} · ${t.status==='archived'?'已归档':'未归档'}</p>${t.report_to?`<p>汇报对象：${escape(t.report_to)}</p>`:''}<p class="detail-notes">${escape(t.notes||'暂无备注')}</p><p class="detail-meta">创建：${escape(local(t.created_at))}${t.completed_at?'<br>完成：'+escape(local(t.completed_at)):''}${t.archived_at?'<br>归档：'+escape(local(t.archived_at)):''}</p><div class="detail-actions"><button class="quiet" id="detail-materials">工作资料</button><button class="primary" id="detail-primary">${t.status==='archived'?'恢复事项':t.kind==='report'?'已汇报，归档':t.needs_report?'完成，转入待汇报':'完成并归档'}</button>${t.status==='active'?'<button class="quiet" id="detail-edit">编辑事项</button>':''}${t.status==='active'&&t.kind==='todo'?'<button class="quiet danger" id="detail-delete">删除待办</button>':''}</div>`;
   $('#detail-materials').onclick = async event => {
     const button = event.currentTarget;
     button.disabled = true;
     try { await materials.openTask(t); } catch (err) { notify(err.message); }
     finally { button.disabled = false; }
   };
+  const deleteButton=$('#detail-delete');
+  if(deleteButton)deleteButton.onclick=()=>{
+    if(confirm('删除这条待办？它会从清单和导出中移除，已关联的资料会保留。'))actionTask(t,'delete',deleteButton);
+  };
   $('#detail-primary').onclick=e=>actionTask(t,t.status==='archived'?'restore':'complete',e.currentTarget);if($('#detail-edit'))$('#detail-edit').onclick=()=>{$('#detail-dialog').close();editTask(t);};openDialog('#detail-dialog');
 }
 $('#task-list').onclick=e=>{const b=e.target.closest('[data-action]');if(!b)return;const t=tasks.find(t=>t.id===b.closest('[data-id]').dataset.id);if(!t)return;if(b.dataset.action==='detail')details(t);else if(b.dataset.action==='edit')editTask(t);else actionTask(t,b.dataset.action,b);};
-$('#export-button').onclick=()=>{if(archive){$('#export-from').value=$('#archive-from').value;$('#export-to').value=$('#archive-to').value;$('#export-basis').value='archived';$('#export-status').value='archived';}$('#download-link').hidden=true;openDialog('#export-dialog');};
+function openExport(archived){if(archived){$('#export-from').value=$('#archive-from').value;$('#export-to').value=$('#archive-to').value;$('#export-basis').value='archived';$('#export-status').value='archived';}$('#download-link').hidden=true;openDialog('#export-dialog');}
+$('#export-button').onclick=()=>openExport(false);
+$('#archive-export-button').onclick=()=>openExport(true);
 $('#export-form').addEventListener('submit',async e=>{
   e.preventDefault();const button=e.submitter,error=$('#export-form .form-error');error.textContent='';const from=$('#export-from').value,to=$('#export-to').value;if(from>to){error.textContent='开始日期不能晚于结束日期';return;}button.disabled=true;
   const query=new URLSearchParams({from,to,basis:$('#export-basis').value,status:$('#export-status').value});
@@ -181,16 +402,21 @@ $('#export-form').addEventListener('submit',async e=>{
     const link=$('#download-link');link.href=/PalmWork\//.test(navigator.userAgent)?'api/export?'+query:downloadUrl;link.download=`工作记录_${from}_${to}.xlsx`;link.hidden=false;link.click();notify('Excel 已生成，可再次点击保存文件');
   }catch(err){error.textContent=err.message;}finally{button.disabled=false;}
 });
-async function integrationStatus(){const result=await api('integration');$('#integration-status').textContent=result.tokens.length?'联动令牌已启用（'+(result.tokens[0].scope==='read'?'只读':'读写')+'）':'尚未启用联动令牌';}
-$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';openDialog('#settings-dialog');try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
-$('#generate-token').onclick=async e=>{if(!confirm('生成新令牌后，旧令牌会立即失效。继续吗？'))return;e.currentTarget.disabled=true;try{const r=await api('integration',{method:'POST',body:{scope:$('#integration-scope').value}});$('#integration-token').value=r.token;$('#token-panel').hidden=false;await integrationStatus();}catch(err){$('#settings-error').textContent=err.message;}finally{$('#generate-token').disabled=false;}};
-$('#revoke-token').onclick=async()=>{try{await api('integration/revoke',{method:'POST',body:{}});$('#token-panel').hidden=true;$('#integration-token').value='';await integrationStatus();notify('联动令牌已撤销');}catch(e){$('#settings-error').textContent=e.message;}};
+async function integrationStatus(){
+  const {tokens}=await api('integration');
+  const labels={read:'事项只读',write:'事项读写',review:'总结只读'};
+  $('#integration-status').textContent=tokens.length?'已启用 '+[...new Set(tokens.map(token=>token.client?'掌心助理一键授权':labels[token.scope]))].join('、'):'尚未启用联动令牌';
+}
+$('#sidebar-account').onclick=()=>$('#settings-button').click();
+$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';showWorkspace('account',true);try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
+$('#generate-token').onclick=async e=>{if(!confirm('生成新令牌后，同类旧令牌会立即失效。继续吗？'))return;e.currentTarget.disabled=true;try{const r=await api('integration',{method:'POST',body:{scope:$('#integration-scope').value}});$('#integration-token').value=r.token;$('#token-panel').hidden=false;await integrationStatus();}catch(err){$('#settings-error').textContent=err.message;}finally{$('#generate-token').disabled=false;}};
+$('#revoke-token').onclick=async()=>{try{await api('integration/revoke',{method:'POST',body:{scope:$('#integration-scope').value}});$('#token-panel').hidden=true;$('#integration-token').value='';await integrationStatus();notify('联动令牌已撤销');}catch(e){$('#settings-error').textContent=e.message;}};
 function showPassword(forced=false){$('#password-form').reset();$('#password-heading').textContent=forced?'首次使用，请设置新密码':'修改访问密码';$('#password-close').hidden=forced;openDialog('#password-dialog');}
 $('#password-dialog').addEventListener('cancel',e=>{if(mustChange)e.preventDefault();});
-$('#change-password').onclick=()=>{$('#settings-dialog').close();showPassword();};
+$('#change-password').onclick=()=>showPassword();
 $('#password-form').addEventListener('submit',async e=>{e.preventDefault();const error=$('#password-form .form-error');error.textContent='';if($('#new-password').value!==$('#confirm-password').value){error.textContent='两次新密码不一致';return;}const button=e.submitter;button.disabled=true;try{const result=await api('password',{method:'POST',body:{current:$('#old-password').value,password:$('#new-password').value}});mustChange=false;currentUser=result.user;$('#password-dialog').close();$('#password-form').reset();notify('新密码已保存');showRecovery(result.recoveryCode);await load();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}});
 $('#logout-button').onclick=async()=>{try{await api('logout',{method:'POST',body:{}});logoutUI();}catch(e){$('#settings-error').textContent=e.message;}};
-const materials = setupMaterials({api, notify, nowDate, openDialog, account: () => currentUser?.id});
+const materials = setupMaterials({api, notify, nowDate, openDialog, showTask: details, showLibrary:()=>showWorkspace('materials',true), account: () => currentUser?.id});
 window.addEventListener('online',()=>{if(!$('#app-view').hidden&&!mustChange)load();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#app-view').hidden&&!mustChange&&!document.querySelector('dialog[open]'))load();});
 try{const session=await api('session');if(session.authenticated){currentUser=session.user;await enter(session.mustChange);}else logoutUI();}catch(e){logoutUI();$('#login-error').textContent='暂时无法连接服务器，请检查网络后刷新。';}

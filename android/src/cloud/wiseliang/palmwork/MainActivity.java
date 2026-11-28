@@ -3,6 +3,7 @@ package cloud.wiseliang.palmwork;
 import android.app.Activity;
 import android.app.AlertDialog;
 import android.content.ActivityNotFoundException;
+import android.content.ClipData;
 import android.content.Intent;
 import android.graphics.Color;
 import android.net.Uri;
@@ -16,8 +17,12 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
+import android.webkit.WebMessage;
+import android.webkit.WebMessagePort;
+import android.os.Build;
 import android.webkit.WebViewClient;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -26,21 +31,37 @@ import android.widget.PopupMenu;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import android.widget.Toast;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import org.json.JSONObject;
 
-/** Private website client. No injected JavaScript bridge or embedded credentials. */
+/** Private website client with an origin-pinned attachment transfer channel. */
 public final class MainActivity extends Activity {
-    private static final String HOME = "https://wiseliang.cloud/palm-work/";
+    private static final String WORKBOOK_PATH = "/palm-work/";
+    private static final String HOME = "https://wiseliang.cloud" + WORKBOOK_PATH;
+    private static final String WORKBOOK_CSP =
+        "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
+        "font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
     private static final int PICK_FILE = 10, SAVE_FILE = 11;
     private WebView web;
     private ProgressBar progress;
     private LinearLayout errorPanel;
     private ValueCallback<Uri[]> fileCallback;
+    private Uri[] chosenDocuments;
+    private WebMessagePort uploadPort;
+    private int uploadPage;
+    private boolean uploadPortReady;
+    private boolean resumed;
     private String pendingDownload, pendingCookie, pendingAgent;
     private boolean saving;
     private final ExecutorService downloads = Executors.newSingleThreadExecutor();
@@ -52,21 +73,79 @@ public final class MainActivity extends Activity {
             && "wiseliang.cloud".equalsIgnoreCase(uri.getHost())
             && (uri.getPort() == -1 || uri.getPort() == 443)
             && uri.getUserInfo() == null
-            && uri.getPath() != null && uri.getPath().startsWith("/palm-work/");
+            && uri.getPath() != null && uri.getPath().startsWith(WORKBOOK_PATH);
+    }
+
+    private String versionName() {
+        try { return getPackageManager().getPackageInfo(getPackageName(), 0).versionName; }
+        catch (android.content.pm.PackageManager.NameNotFoundException e) { return ""; }
+    }
+
+    // Serve only the packaged interface at its HTTPS origin. API requests and
+    // attachments still use the normal authenticated network connection.
+    private WebResourceResponse bundledPage(WebResourceRequest request) {
+        Uri uri = request.getUrl();
+        if (!"GET".equals(request.getMethod()) || !isInternal(uri)) return null;
+        String encodedPath = uri.getEncodedPath();
+        if (encodedPath == null || !encodedPath.startsWith(WORKBOOK_PATH)) return null;
+        String asset = encodedPath.substring(WORKBOOK_PATH.length());
+        String type;
+        switch (asset) {
+            case "":
+                if (!request.isForMainFrame()) return null;
+                asset = "index.html";
+                type = "text/html";
+                break;
+            case "index.html":
+                if (!request.isForMainFrame()) return null;
+                type = "text/html";
+                break;
+            case "style.css":
+            case "accounts.css":
+            case "materials.css":
+            case "workbook.css":
+                type = "text/css";
+                break;
+            case "app.js":
+            case "materials.js":
+                type = "text/javascript";
+                break;
+            case "manifest.webmanifest":
+                type = "application/manifest+json";
+                break;
+            case "icon.svg":
+                type = "image/svg+xml";
+                break;
+            default:
+                return null;
+        }
+        try {
+            InputStream data = getAssets().open("workbook/" + asset);
+            Map<String, String> headers = new HashMap<>();
+            headers.put("Cache-Control", "no-store");
+            headers.put("X-Content-Type-Options", "nosniff");
+            headers.put("Referrer-Policy", "no-referrer");
+            headers.put("X-Frame-Options", "DENY");
+            headers.put("Content-Security-Policy", WORKBOOK_CSP);
+            return new WebResourceResponse(type, "UTF-8", 200, "OK", headers, data);
+        } catch (IOException error) {
+            return null;
+        }
     }
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
+        UploadSelection.cleanup(this);
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
-        root.setBackgroundColor(Color.rgb(242, 245, 249));
+        root.setBackgroundColor(Color.rgb(247, 248, 243));
         LinearLayout bar = new LinearLayout(this);
         bar.setGravity(Gravity.CENTER_VERTICAL);
         bar.setPadding(dp(16), 0, dp(6), 0);
         TextView title = new TextView(this);
         title.setText("掌心工作簿");
         title.setTextSize(16);
-        title.setTextColor(Color.rgb(32, 50, 73));
+        title.setTextColor(Color.rgb(25, 37, 32));
         bar.addView(title, new LinearLayout.LayoutParams(0, dp(44), 1));
         title.setGravity(Gravity.CENTER_VERTICAL);
         Button menuButton = new Button(this, null, android.R.attr.borderlessButtonStyle);
@@ -95,7 +174,7 @@ public final class MainActivity extends Activity {
         errorPanel.setOrientation(LinearLayout.VERTICAL);
         errorPanel.setGravity(Gravity.CENTER);
         errorPanel.setPadding(dp(24), dp(24), dp(24), dp(24));
-        errorPanel.setBackgroundColor(Color.rgb(242, 245, 249));
+        errorPanel.setBackgroundColor(Color.rgb(247, 248, 243));
         TextView errorText = new TextView(this);
         errorText.setText("暂时无法连接掌心工作簿\n请检查网络后重试。");
         errorText.setTextSize(18);
@@ -110,7 +189,7 @@ public final class MainActivity extends Activity {
 
         WebSettings settings = web.getSettings();
         settings.setJavaScriptEnabled(true);
-        settings.setUserAgentString(settings.getUserAgentString() + " PalmWork/1.0");
+        settings.setUserAgentString(settings.getUserAgentString() + " PalmWork/" + versionName());
         settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(true); // Only user-selected content URIs for uploads.
@@ -119,10 +198,13 @@ public final class MainActivity extends Activity {
         settings.setSupportMultipleWindows(false);
         settings.setJavaScriptCanOpenWindowsAutomatically(false);
         settings.setMediaPlaybackRequiresUserGesture(true);
-        web.setBackgroundColor(Color.rgb(242, 245, 249));
+        web.setBackgroundColor(Color.rgb(247, 248, 243));
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(web, false);
         web.setWebViewClient(new WebViewClient() {
+            @Override public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                return bundledPage(request);
+            }
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
                 if (!req.isForMainFrame()) return false;
                 Uri uri = req.getUrl();
@@ -131,12 +213,15 @@ public final class MainActivity extends Activity {
                 return true;
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
+                uploadPage++;
+                closeUploadPort();
                 errorPanel.setVisibility(View.GONE);
                 progress.setVisibility(View.VISIBLE);
             }
             @Override public void onPageFinished(WebView view, String url) {
                 progress.setVisibility(View.GONE);
                 CookieManager.getInstance().flush();
+                connectUploadPort(view,uploadPage,12);
             }
             @Override public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError error) {
                 if (req.isForMainFrame()) {
@@ -150,6 +235,7 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
+                chosenDocuments = null;
                 Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 pick.addCategory(Intent.CATEGORY_OPENABLE);
                 pick.setType("*/*");
@@ -194,7 +280,7 @@ public final class MainActivity extends Activity {
             if (item.getItemId() == 1) web.reload();
             if (item.getItemId() == 2) web.loadUrl(HOME);
             if (item.getItemId() == 3) external(isInternal(Uri.parse(web.getUrl() == null ? HOME : web.getUrl())) ? web.getUrl() : HOME);
-            if (item.getItemId() == 4) new AlertDialog.Builder(this).setTitle("掌心工作簿 1.2.0")
+            if (item.getItemId() == 4) new AlertDialog.Builder(this).setTitle("掌心工作簿 " + versionName())
                 .setMessage("私人工作记录，连接当前服务器。\n\n待办完成后自动归档；需要汇报的事项完成后转入待汇报，汇报后归档。归档记录可恢复。\n\n年度资料库：保存照片和文件，按工作日期归年。年度包包含 Word、Excel 和原始附件。\n\n需要联网使用；新用户可注册账号，旧用户使用 owner 和原密码登录。请保存恢复码。掌心助理联动接口已预留，尚未实际连接。")
                 .setPositiveButton("知道了", null).show();
             return true;
@@ -229,13 +315,165 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private String downloadError(HttpURLConnection connection) {
+        String mime = connection.getContentType();
+        if (mime == null || !mime.startsWith("application/json")) return null;
+        try (InputStream in = connection.getErrorStream()) {
+            if (in == null) return null;
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            byte[] buffer = new byte[1024];
+            while (out.size() < 8192) {
+                int count = in.read(buffer, 0, Math.min(buffer.length, 8192 - out.size()));
+                if (count < 0) {
+                    String message = new JSONObject(new String(out.toByteArray(), StandardCharsets.UTF_8))
+                        .optString("error", "").replaceAll("[\r\n]+", " ").trim();
+                    return message.isEmpty() ? null : message.substring(0, Math.min(message.length(), 300));
+                }
+                out.write(buffer, 0, count);
+            }
+        } catch (Exception ignored) { /* Fall back to the local download error. */ }
+        return null;
+    }
+
     private void clearDownload() { pendingDownload = null; pendingCookie = null; pendingAgent = null; }
+
+    private static boolean isWorkbookPage(String url) {
+        if (url == null) return false;
+        Uri uri=Uri.parse(url);
+        return isInternal(uri)&&(WORKBOOK_PATH.equals(uri.getPath())||(WORKBOOK_PATH+"index.html").equals(uri.getPath()));
+    }
+
+    @Override protected void onPostResume() {
+        super.onPostResume();
+        resumed=true;
+        if (web!=null) {
+            closeUploadPort();
+            connectUploadPort(web,uploadPage,12);
+        }
+    }
+
+    private void closeUploadPort() {
+        uploadPortReady=false;
+        if (uploadPort!=null) {
+            try {uploadPort.close();} catch (RuntimeException ignored) {}
+            uploadPort=null;
+        }
+    }
+
+    private void connectUploadPort(WebView view,int page,int attempts) {
+        if (page!=uploadPage||uploadPortReady||!isWorkbookPage(view.getUrl())||isFinishing()) return;
+        if (uploadPort==null) {
+            try {
+                WebMessagePort[] channel=view.createWebMessageChannel();
+                uploadPort=channel[0];
+                uploadPort.setWebMessageCallback(new WebMessagePort.WebMessageCallback() {
+                    @Override public void onMessage(WebMessagePort port,WebMessage message) {
+                        if (port!=uploadPort||!isWorkbookPage(view.getUrl())) return;
+                        if ("ready".equals(message.getData())) uploadPortReady=true;
+                        else handleUploadMessage(port,message.getData());
+                    }
+                });
+                view.postWebMessage(new WebMessage("palm-work-native-upload-v1",new WebMessagePort[]{channel[1]}),
+                    Uri.parse("https://wiseliang.cloud"));
+            } catch (RuntimeException error) {closeUploadPort();}
+        }
+        if (attempts<=0) return;
+        WebMessagePort pendingPort=uploadPort;
+        view.postDelayed(()->{
+            if (page!=uploadPage||uploadPortReady||pendingPort!=uploadPort) return;
+            closeUploadPort();
+            connectUploadPort(view,page,attempts-1);
+        },450);
+    }
+
+    private void handleUploadMessage(WebMessagePort port,String raw) {
+        if (raw==null||raw.length()>160_000) return;
+        try {
+            JSONObject data=new JSONObject(raw);
+            JSONObject answer=new JSONObject().put("serial",data.optInt("serial"));
+            String command=data.optString("command");
+            if ("status".equals(command)) {
+                Uri[] saved=UploadSelection.available(this,data.optString("id"),data.optString("owner"));
+                answer.put("info",new JSONObject(AttachmentUploadService.snapshot()))
+                    .put("busy",AttachmentUploadService.isBusy()).put("canResume",saved!=null);
+            } else if ("forget".equals(command)) {
+                if (!AttachmentUploadService.isBusy() &&
+                        UploadSelection.available(this,data.optString("id"),data.optString("owner"))!=null) {
+                    UploadSelection.forget(this,data.optString("id"));
+                }
+            } else if ("start".equals(command)) {
+                JSONObject draft=data.getJSONObject("draft");
+                int count=draft.getJSONArray("files").length();
+                String id=draft.optString("queueId"), owner=draft.optString("owner");
+                boolean usePicked=data.optBoolean("usePicked");
+                Uri[] documents=usePicked?chosenDocuments:UploadSelection.available(this,id,owner);
+                String reason=null;
+                if (!resumed) reason="foreground";
+                else if (AttachmentUploadService.isBusy()) reason="busy";
+                else if (documents==null||count!=documents.length||count<1||count>200||id.isEmpty()||owner.isEmpty()) {
+                    reason="selection";
+                } else if (!startAttachmentUpload(draft,documents,usePicked)) reason="service";
+                else if (usePicked) chosenDocuments=null;
+                answer.put("accepted",reason==null);
+                if (reason!=null) answer.put("reason",reason);
+            }
+            port.postMessage(new WebMessage(answer.toString()));
+        } catch (Exception ignored) { /* The web editor retains its resume state. */ }
+    }
+
+    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked) {
+        String[] urls=new String[documents.length];
+        ClipData clip=ClipData.newRawUri("附件",documents[0]);
+        for (int index=0; index<documents.length; index++) {
+            urls[index]=documents[index].toString();
+            if (index>0) clip.addItem(new ClipData.Item(documents[index]));
+        }
+        Intent upload=new Intent(this,AttachmentUploadService.class).putExtra("upload",draft.toString()).putExtra("documents",urls);
+        upload.setClipData(clip);
+        upload.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        AttachmentUploadService.starting(draft.optString("queueId"));
+        try {
+            if (Build.VERSION.SDK_INT>=26) startForegroundService(upload); else startService(upload);
+        } catch (RuntimeException error) {
+            AttachmentUploadService.abandonStartup();
+            return false;
+        }
+        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents);
+        if (Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED
+                && !getPreferences(MODE_PRIVATE).getBoolean("attachment_notice_requested",false)) {
+            getPreferences(MODE_PRIVATE).edit().putBoolean("attachment_notice_requested",true).apply();
+            try {requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},29);}
+            catch (RuntimeException ignored) {}
+        }
+        return true;
+    }
+
+    static Uri[] selectedDocumentUris(int result, Intent data) {
+        if (result != RESULT_OK || data == null) return null;
+        LinkedHashSet<Uri> selection = new LinkedHashSet<>();
+        ClipData clips = data.getClipData();
+        if (clips != null) {
+            for (int index = 0; index < clips.getItemCount(); index++) {
+                Uri uri = clips.getItemAt(index).getUri();
+                if (uri != null && "content".equals(uri.getScheme())) selection.add(uri);
+            }
+        }
+        Uri single = data.getData();
+        if (single != null && "content".equals(single.getScheme())) selection.add(single);
+        return selection.isEmpty() ? null : selection.toArray(new Uri[0]);
+    }
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
         if (request == PICK_FILE && fileCallback != null) {
-            fileCallback.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(result, data));
+            ValueCallback<Uri[]> callback = fileCallback;
             fileCallback = null;
+            Uri[] selection = selectedDocumentUris(result, data);
+            chosenDocuments=selection;
+            callback.onReceiveValue(selection);
+            if (selection == null && result == RESULT_OK) {
+                message("文件选择器没有返回可读取的附件，请重新选择。");
+            }
         }
         if (request == SAVE_FILE && pendingDownload != null) {
             if (result != RESULT_OK || data == null || data.getData() == null) { clearDownload(); return; }
@@ -247,6 +485,7 @@ public final class MainActivity extends Activity {
             downloads.execute(() -> {
                 HttpURLConnection connection = null;
                 boolean success = false;
+                String failure = null;
                 try {
                     URL current = new URL(source);
                     for (int redirect = 0; redirect < 6; redirect++) {
@@ -265,7 +504,10 @@ public final class MainActivity extends Activity {
                             connection.disconnect(); connection = null;
                             continue;
                         }
-                        if (code != 200) throw new java.io.IOException("HTTP " + code);
+                        if (code != 200) {
+                            failure = downloadError(connection);
+                            break;
+                        }
                         try (InputStream in = connection.getInputStream(); OutputStream out = getContentResolver().openOutputStream(destination, "w")) {
                             if (out == null) throw new java.io.IOException("No destination");
                             byte[] buffer = new byte[32768];
@@ -280,8 +522,9 @@ public final class MainActivity extends Activity {
                     try { android.provider.DocumentsContract.deleteDocument(getContentResolver(), destination); }
                     catch (Exception ignored) { }
                 }
-                final boolean done = success;
-                runOnUiThread(() -> { saving = false; message(done ? "文件已保存到所选位置" : "下载未完成，请检查网络和登录状态后重试"); });
+                final String outcome = success ? "文件已保存到所选位置"
+                    : (failure != null ? failure : "下载未完成，请检查网络和登录状态后重试");
+                runOnUiThread(() -> { saving = false; message(outcome); });
             });
         }
     }
@@ -291,6 +534,7 @@ public final class MainActivity extends Activity {
         if (web != null) web.saveState(state);
     }
     @Override protected void onPause() {
+        resumed=false;
         if (web != null) { web.onPause(); CookieManager.getInstance().flush(); }
         super.onPause();
     }
@@ -300,6 +544,8 @@ public final class MainActivity extends Activity {
         else moveTaskToBack(true);
     }
     @Override protected void onDestroy() {
+        uploadPage++;
+        closeUploadPort();
         if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
         if (web != null) { web.stopLoading(); web.destroy(); }
         downloads.shutdown();

@@ -59,8 +59,13 @@ export function openStore(dir) {
   const setting = (key,value) => value===undefined ? db.prepare('SELECT value FROM settings WHERE key=?').get(key)?.value : db.prepare('INSERT OR REPLACE INTO settings VALUES(?,?)').run(key,value);
   const requireUser = id => {if(typeof id!=='string'||!id)fail(401,'请先登录');return id;};
   const present = t => {if(!t)return null;const {user_id,...fields}=t;return {...fields,needs_report:!!t.needs_report};};
-  const get = (id,userId) => {const t=present(db.prepare('SELECT * FROM tasks WHERE id=? AND user_id=?').get(id,requireUser(userId))); if(!t) fail(404,'事项不存在');return t;};
-  const change = (id,action,userId) => db.prepare('INSERT INTO changes(task_id,at,action,snapshot,user_id) VALUES(?,?,?,?,?)').run(id,new Date().toISOString(),action,JSON.stringify(get(id,userId)),userId);
+  const find = (id,userId) => present(db.prepare('SELECT * FROM tasks WHERE id=? AND user_id=?').get(id,requireUser(userId)));
+  const get = (id,userId) => {
+    const task=find(id,userId);
+    if(!task||task.status==='deleted')fail(404,'事项不存在');
+    return task;
+  };
+  const change = (id,action,userId) => db.prepare('INSERT INTO changes(task_id,at,action,snapshot,user_id) VALUES(?,?,?,?,?)').run(id,new Date().toISOString(),action,JSON.stringify(find(id,userId)),userId);
   const transaction = fn => { db.exec('BEGIN IMMEDIATE'); try {const out=fn();db.exec('COMMIT');return out;}catch(e){db.exec('ROLLBACK');throw e;} };
   function create(input,userId) {
     requireUser(userId);
@@ -93,15 +98,21 @@ export function openStore(dir) {
       patch={status:'active',archived_at:null};
       // A completed report stays a report when restored; a plain todo is unfinished again.
       if(old.kind==='todo')patch.completed_at=null;
+    }else if(action==='delete'){
+      if(old.status!=='active'||old.kind!=='todo')fail(409,'只能删除尚未完成的待办');
+      patch={status:'deleted'};
+      const materials=db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_records'").get();
+      if(materials)db.prepare('UPDATE material_records SET task_id=NULL,version=version+1,updated_at=? WHERE user_id=? AND task_id=?').run(now,userId,id);
     }else fail(400,'操作无效');
     patch.updated_at=now;patch.version=old.version+1;
     const keys=Object.keys(patch);db.prepare(`UPDATE tasks SET ${keys.map(k=>k+'=?').join(',')} WHERE id=?`).run(...keys.map(k=>patch[k]),id);
-    change(id,action,userId);return get(id,userId);
+    change(id,action,userId);return find(id,userId);
   });}
   function list(query={},userId) {
     const state=query.status??'active';if(!['active','archived','all'].includes(state))fail(400,'状态无效');
     let sql='SELECT * FROM tasks WHERE user_id=?',args=[requireUser(userId)];
-    if(state!=='all'){sql+=' AND status=?';args.push(state);}
+    if(state==='all')sql+=" AND status<>'deleted'";
+    else{sql+=' AND status=?';args.push(state);}
     if(query.date){sql+=' AND planned_date<=?';args.push(date(query.date));}
     const basis=query.basis??'planned';if(!['planned','archived'].includes(basis))fail(400,'日期口径无效');
     const column=basis==='planned'?'planned_date':"substr(datetime(archived_at,'+8 hours'),1,10)";
@@ -110,7 +121,8 @@ export function openStore(dir) {
     if(query.from&&query.to&&query.from>query.to)fail(400,'开始日期不能晚于结束日期');
     if(query.kind){if(!['todo','report'].includes(query.kind))fail(400,'模块无效');sql+=' AND kind=?';args.push(query.kind);}
     if(query.q){if(typeof query.q!=='string'||query.q.length>200)fail(400,'搜索内容过长');sql+=' AND (instr(title,?)>0 OR instr(notes,?)>0 OR instr(report_to,?)>0)';args.push(query.q,query.q,query.q);}
-    sql+=" ORDER BY planned_date ASC,CASE priority WHEN 'high' THEN 0 ELSE 1 END,created_at DESC";
+    if(basis==='archived')sql+=' ORDER BY archived_at DESC,created_at DESC';
+    else sql+=" ORDER BY planned_date ASC,CASE priority WHEN 'high' THEN 0 ELSE 1 END,created_at DESC";
     return db.prepare(sql).all(...args).map(present);
   }
   return {db,setting,create,get,update,list,close:()=>db.close()};

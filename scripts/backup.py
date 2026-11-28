@@ -25,7 +25,11 @@ def backup(data, target):
                     raise RuntimeError('Backup integrity check failed')
                 destination.execute('PRAGMA journal_mode=DELETE')
                 if destination.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='material_files'").fetchone():
-                    for identifier, size in destination.execute('SELECT id,size FROM material_files'):
+                    columns = {row[1] for row in destination.execute('PRAGMA table_info(material_files)')}
+                    query = 'SELECT id,size FROM material_files'
+                    if 'storage' in columns:
+                        query += " WHERE storage='local'"
+                    for identifier, size in destination.execute(query):
                         if str(UUID(identifier)) != identifier:
                             raise RuntimeError('Invalid attachment ID')
                         link = attachments / identifier
@@ -55,4 +59,4 @@ for old in sorted(target.glob('backup-*'), reverse=True)[14:]:
         shutil.rmtree(old)
     elif old.suffix == '.sqlite3':
         old.unlink()
-print('工作簿数据库和原件已完成一致性备份')
+print('工作簿数据库和本地原件已完成一致性备份')

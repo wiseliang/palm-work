@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-type="software">
 <head>
   <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#255FAD"><title>掌心工作簿</title>
-  <link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="accounts.css"><link rel="stylesheet" href="materials.css">
+  <meta name="theme-color" content="#f7f8f3"><meta name="page-type" content="software"><meta name="site-kind" content="software"><title>掌心工作簿</title><meta name="description" content="记录待办、汇报与年度工作资料。">
+  <link rel="icon" href="icon.svg" type="image/svg+xml"><link rel="manifest" href="manifest.webmanifest"><link rel="stylesheet" href="style.css"><link rel="stylesheet" href="accounts.css"><link rel="stylesheet" href="materials.css"><link rel="stylesheet" href="workbook.css">
 </head>
 <body>
   <main id="login-view" class="login-view" hidden>
@@ -39,69 +39,259 @@
     </section>
   </main>
   <div id="app-view" hidden>
-    <header class="topbar"><a class="brand" href="./"><span aria-hidden="true">✓</span> 掌心工作簿</a><div class="toolbar"><button id="archive-button" class="quiet">归档</button><button id="export-button" class="quiet">导出</button><button id="settings-button" class="icon-button" aria-label="设置">⚙</button></div></header>
-    <nav class="work-navigation" aria-label="工作簿模块">
-      <button id="nav-work" type="button" aria-current="page">工作清单</button>
-      <button id="nav-materials" type="button">年度资料库</button>
-    </nav>
+    <header class="app-masthead">
+      <div class="masthead-content">
+        <a class="skip-link" href="#day-title" id="skip-content">跳到工作内容</a>
+        <a class="brand" href="./"><span aria-hidden="true">✓</span>掌心工作簿</a>
+        <nav class="work-navigation" aria-label="主要页面">
+          <button id="nav-work" type="button" aria-current="page"><span class="nav-symbol nav-checklist" aria-hidden="true"></span><span>工作</span></button>
+          <button id="nav-materials" type="button"><span class="nav-symbol nav-folder" aria-hidden="true"></span><span>资料</span></button>
+          <button id="nav-review" type="button"><span class="nav-symbol nav-archive" aria-hidden="true"></span><span>回顾</span></button>
+          <button id="settings-button" type="button"><span class="nav-symbol nav-account" aria-hidden="true"></span><span>我的</span></button>
+        </nav>
+        <button class="masthead-account" id="sidebar-account" type="button" aria-label="账号设置"><span class="account-avatar" id="sidebar-initial" aria-hidden="true">✓</span><strong id="sidebar-display"></strong></button>
+      </div>
+    </header>
     <main class="workspace" id="work-workspace">
-      <section class="day-heading"><div><p id="date-caption" class="muted"></p><h1 id="day-title">今天的工作</h1></div><button id="today-button" class="quiet">回到今天</button></section>
-      <div id="date-controls" class="date-controls"><button id="previous-day" class="icon-button" aria-label="前一天">‹</button><label class="date-picker"><span class="date-text">查看日期</span><input id="selected-date" type="date" required></label><button id="next-day" class="icon-button" aria-label="后一天">›</button></div>
-      <div id="tabs" class="tabs" role="tablist" aria-label="工作模块"><button id="todo-tab" role="tab" aria-selected="true" data-kind="todo">待办 <span id="todo-count">0</span></button><button id="report-tab" role="tab" aria-selected="false" data-kind="report">待汇报 <span id="report-count">0</span></button></div>
-      <div id="archive-controls" class="archive-controls" hidden><label>从<input type="date" id="archive-from" required></label><label>到<input type="date" id="archive-to" required></label><label>搜索<input type="search" id="archive-search" placeholder="事项或汇报对象" maxlength="200"></label><button id="archive-refresh" class="quiet">查询</button></div>
-      <div class="list-caption"><span id="list-caption">今天与此前未完成的事项</span><button id="refresh-button" class="quiet">刷新</button></div>
-      <p id="load-error" class="error" role="alert" hidden></p>
-      <section id="task-list" aria-live="polite" aria-label="工作清单"></section>
-      <p id="sync-caption" class="sync-caption"></p>
-      <div class="bottom-actions"><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div>
+      <section class="day-heading" data-enter><div><h1 id="day-title" tabindex="-1">今天的工作</h1><p id="list-caption" class="muted" hidden></p></div><div class="heading-actions"><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div></section>
+      <div class="work-mode"><button id="archive-export-button" class="quiet outline" type="button" hidden>导出本期归档</button><button id="archive-button" class="quiet outline" type="button">查看归档</button></div>
+      <section id="date-controls" class="date-controls" aria-label="查看日期">
+        <div class="date-identity">
+          <strong class="day-number" id="day-number" aria-hidden="true"></strong>
+          <div class="date-copy"><b id="day-month"></b><span id="date-caption"></span></div>
+        </div>
+        <div class="calendar-week">
+          <div id="week-days" class="week-days"></div>
+        </div>
+        <div class="date-actions">
+          <div class="date-step">
+            <button id="previous-day" class="icon-button" type="button" aria-label="前一天">‹</button>
+            <button id="open-date-picker" class="date-jump" type="button" aria-haspopup="dialog"><span class="date-jump-icon" aria-hidden="true"></span>选日期</button>
+            <button id="next-day" class="icon-button" type="button" aria-label="后一天">›</button>
+          </div>
+          <button id="today-button" class="quiet today-reset" type="button">回到今天</button>
+        </div>
+      </section>
+      <section id="archive-controls" class="archive-panel" aria-label="归档筛选" hidden>
+        <div class="archive-period">
+          <div class="period-tabs" role="group" aria-label="查看周期">
+            <button id="archive-week" class="quiet" type="button" aria-pressed="false">按周</button>
+            <button id="archive-month" class="quiet" type="button" aria-pressed="true">按月</button>
+            <button id="archive-custom" class="quiet" type="button" aria-pressed="false">自选</button>
+          </div>
+          <div class="period-step">
+            <button id="archive-previous" class="icon-button" type="button" aria-label="上一周期">‹</button>
+            <strong id="archive-period-label"></strong>
+            <button id="archive-next" class="icon-button" type="button" aria-label="下一周期">›</button>
+            <button id="archive-current" class="quiet" type="button">回到本期</button>
+          </div>
+        </div>
+        <form id="archive-filter-form" class="archive-filter-form">
+          <div id="archive-range" class="archive-range" hidden><label>归档开始日期<input type="date" id="archive-from" required></label><label>归档结束日期<input type="date" id="archive-to" required></label></div>
+          <label class="archive-search-label"><span class="visually-hidden">搜索归档</span><input type="search" id="archive-search" placeholder="搜索归档事项、备注或汇报对象" maxlength="200"></label>
+          <button id="archive-refresh" class="quiet outline" type="submit">查询</button>
+        </form>
+      </section>
+      <div class="work-grid" id="work-grid">
+        <div class="work-list-pane">
+          <div class="list-toolbar">
+            <div id="tabs" class="tabs" role="tablist" aria-label="工作模块"><button id="todo-tab" role="tab" aria-selected="true" data-kind="todo">待办 <span id="todo-count">0</span></button><button id="report-tab" role="tab" aria-selected="false" data-kind="report">待汇报 <span id="report-count">0</span></button></div>
+            <button id="refresh-button" class="quiet">刷新</button>
+          </div>
+          <p id="load-error" class="error" role="alert" hidden></p>
+          <section id="task-list" aria-live="polite" aria-label="工作清单"></section>
+          <p id="sync-caption" class="sync-caption" role="status"></p>
+        </div>
+        <aside id="work-context" class="work-context" aria-label="日期与计划">
+          <section class="context-panel" id="upcoming-panel" hidden><header><h2>近期计划</h2></header><div id="upcoming-list"></div></section>
+        </aside>
+      </div>
     </main>
     <main id="materials-workspace" class="workspace" hidden>
-      <header class="materials-heading">
-        <div><h1>年度资料库</h1><p class="muted">按工作日期收录成果、照片和原件。</p></div>
-        <button class="primary" id="material-add" type="button">新增资料</button>
+      <header class="materials-heading" data-enter>
+        <h1 id="materials-title" tabindex="-1">资料</h1>
+        <div class="heading-actions"><button class="primary" id="material-add" type="button">＋ 新增资料</button><button id="material-review-open" class="primary" type="button" hidden>生成回顾提纲</button></div>
       </header>
+      <div id="material-review-controls" hidden>
+        <div class="material-views period-tabs" role="group" aria-label="回顾视图">
+          <button id="material-overview-tab" class="quiet" type="button" aria-pressed="true">年度总览</button>
+          <button id="material-list-tab" class="quiet" type="button" aria-pressed="false">资料明细</button>
+        </div>
+        <details id="material-review-actions" class="workbook-secondary">
+          <summary>导出与飞书看板</summary>
+          <div class="button-row">
+            <button id="export-button" class="quiet outline" type="button">导出工作清单 Excel</button>
+            <button id="material-export" class="quiet outline" type="button" hidden>导出年度资料包</button>
+            <button id="material-base-sync" class="quiet outline" type="button" hidden>同步飞书多维表格</button>
+            <button id="material-base-bind" class="quiet outline" type="button" hidden>绑定飞书并授权查看</button>
+            <a id="material-base-open" class="quiet outline" href="api/materials/base/open" hidden>在飞书打开</a>
+            <button id="material-base-revoke" class="quiet" type="button" hidden>撤销飞书看板授权</button>
+          </div>
+          <section id="material-base-authorization" class="overview-panel" aria-label="飞书授权" hidden>
+            <p>在飞书授权页核对设备码 <strong id="material-feishu-code"></strong>。确认后回到这里。</p>
+            <div class="button-row"><a id="material-feishu-verify" class="quiet outline" target="_blank" rel="noopener">前往飞书授权</a><button type="button" id="material-feishu-check" class="quiet outline">检查授权</button></div>
+            <p id="material-feishu-result" class="muted small" role="status"></p>
+          </section>
+          <p id="material-base-status" class="muted small" role="status" hidden></p>
+          <p id="material-capacity-status" class="muted small" role="status" hidden></p>
+        </details>
+      </div>
+      <section id="material-uploads" aria-labelledby="material-uploads-title" hidden>
+        <h2 id="material-uploads-title"><button id="material-upload-toggle" class="quiet outline" type="button" aria-expanded="false" aria-controls="material-upload-content">上传中心</button></h2>
+        <div id="material-upload-content" hidden>
+        <button id="material-resume" class="quiet outline" type="button" hidden>继续上次上传</button>
+        <section id="material-device-upload" class="upload-activity" aria-label="传到工作簿" hidden>
+          <strong class="upload-stage">传到工作簿</strong>
+          <p id="material-device-label" class="upload-name"></p>
+          <p id="material-device-organization" class="muted small"></p>
+          <p id="material-device-status" role="status"></p>
+          <progress id="material-device-meter" aria-label="服务器已收到的字节"></progress>
+          <details id="material-device-details">
+            <summary>查看文件进度</summary>
+            <ul id="material-device-files" class="material-file-list"></ul>
+          </details>
+        </section>
+        <section id="material-background" class="upload-activity" aria-label="保存到飞书" hidden>
+          <strong id="material-background-stage" class="upload-stage">保存到飞书</strong>
+          <p id="material-background-label" class="upload-name"></p>
+          <p id="material-background-organization" class="muted small"></p>
+          <p id="material-background-status" role="status"></p>
+          <progress id="material-background-progress" aria-label="已保存文件数" max="1"></progress>
+          <div class="button-row">
+            <button id="material-background-retry" class="quiet outline" type="button" hidden>重试后台保存</button>
+            <button id="material-background-open" class="quiet outline" type="button" hidden>查看已保存资料</button>
+            <button id="material-background-close" class="quiet" type="button" hidden>关闭进度</button>
+          </div>
+        </section>
+        </div>
+      </section>
       <form id="material-filters" class="material-filters">
-        <label>年份<select id="material-year"></select></label>
-        <label>项目<select id="material-project-filter"><option value="">所有项目</option></select></label>
-        <label>关键词<input id="material-search" type="search" maxlength="100" placeholder="事项、成果或文件名"></label>
-        <label class="check-label material-pending"><input id="material-pending" type="checkbox">待整理</label>
-        <button class="quiet" type="submit">筛选</button>
+        <div class="material-search-row">
+          <label class="material-keyword"><span class="visually-hidden">关键词</span><input id="material-search" type="search" maxlength="100" placeholder="搜索事项、文件名或正文"></label>
+          <button class="quiet outline" type="submit">搜索</button>
+        </div>
+        <div class="material-filter-tools">
+          <button id="material-recent" class="quiet outline" type="button">最近</button>
+          <label class="check-label material-pending"><input id="material-pending" type="checkbox">待整理</label>
+          <button id="material-filter-toggle" class="quiet outline" type="button" aria-expanded="false" aria-controls="material-filter-fields">筛选</button>
+        </div>
+        <div id="material-filter-fields" class="material-filter-fields" hidden>
+          <label>年份<select id="material-year"></select></label>
+          <label>月份<select id="material-month"><option value="">所有月份</option></select></label>
+          <label>项目<select id="material-project-filter"><option value="">所有项目</option></select></label>
+          <label>附件类型<select id="material-type"><option value="">全部类型</option><option value="photos">照片</option><option value="video">视频</option><option value="audio">音频</option><option value="documents">文档</option></select></label>
+        </div>
       </form>
       <div class="material-summary">
         <p id="material-count" role="status"></p>
-        <a id="material-export" class="quiet" download hidden>下载年度包</a>
       </div>
       <p id="materials-error" class="error" role="alert"></p>
-      <section id="material-list" aria-label="资料记录"></section>
+      <section id="material-overview" aria-label="年度资料总览"></section>
+      <section id="material-results" class="materials-list-panel" aria-label="资料记录">
+        <header class="material-review-heading">
+          <h2 id="material-review-title" tabindex="-1">资料明细</h2>
+        </header>
+        <div class="material-columns" id="material-columns" hidden aria-hidden="true"><span>资料</span><span>项目</span><span>发生日期</span><span>原件备份</span><span>详情</span></div>
+        <div id="material-list"></div>
+      </section>
       <div id="material-pages" class="material-pages" hidden>
         <button id="material-prev" class="quiet" type="button">上一页</button>
         <span id="material-page"></span>
         <button id="material-next" class="quiet" type="button">下一页</button>
       </div>
     </main>
+    <main id="account-workspace" class="workspace" hidden><h1 id="account-title" tabindex="-1">我的</h1>
+    <div class="account-summary"><span class="account-avatar" aria-hidden="true">✓</span><div><strong id="account-name"></strong><p id="account-username" class="muted small"></p></div></div><section class="dialog-section"><h3>掌心助理联动</h3><p class="muted">掌心助理绑定后，可以在对话里跨月份、项目查资料，也能追问原文出处。授权可随时撤销。</p><p id="integration-status"></p><label>允许的权限<select id="integration-scope"><option value="review">总结只读：按对话查询本账号资料和摘录</option><option value="read">事项只读：查看事项和变更</option><option value="write">读写：查看、新增和修改事项</option></select></label>
+    <div class="button-row"><button id="generate-token" class="quiet">生成联动令牌</button><button id="revoke-token" class="quiet danger">撤销所选类型令牌</button></div><div id="token-panel" hidden><p class="muted">令牌只显示这一次，请保存到对接服务的安全配置中。重新生成会撤销同类的手动令牌。撤销总结权限会同时撤销一键授权。</p><textarea id="integration-token" readonly rows="3" aria-label="联动令牌"></textarea></div><p id="settings-error" class="error" role="alert"></p></section>
+    <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.9.0 · 日期按北京时间</p>
+    </main>
   </div>
+  <dialog id="material-review-dialog" aria-labelledby="material-review-dialog-title">
+    <div class="dialog-heading"><h2 id="material-review-dialog-title">回顾提纲</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <p id="material-review-scope" class="muted"></p>
+    <label>可编辑提纲<textarea id="material-review-text" rows="12"></textarea></label>
+    <details id="material-review-evidence" hidden>
+      <summary id="material-review-evidence-label">查看资料出处</summary>
+      <ol id="material-review-sources"></ol>
+    </details>
+    <p id="material-review-status" role="status"></p>
+    <div class="form-actions"><button id="material-review-copy" class="primary" type="button" disabled>复制提纲</button></div>
+  </dialog>
+  <dialog id="material-detail-dialog" aria-labelledby="material-detail-title">
+    <div class="dialog-heading"><h2 id="material-detail-title">资料详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <div id="material-detail-body"></div>
+    <div class="form-actions"><button id="material-edit" class="primary" type="button">编辑资料</button></div>
+  </dialog>
+  <dialog id="material-transcript-dialog" aria-labelledby="material-transcript-title">
+    <div class="dialog-heading"><h2 id="material-transcript-title">录音转写</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <p id="material-transcript-name"></p>
+    <audio id="material-transcript-audio" class="material-original" controls preload="metadata" aria-label="原录音"></audio>
+    <p id="material-transcript-status" role="status"></p>
+    <div id="material-transcript-lines"></div>
+    <button id="material-transcript-start" class="primary" type="button" hidden>开始转写</button>
+  </dialog>
+  <dialog id="material-preview-dialog" aria-labelledby="material-preview-title">
+    <div class="dialog-heading"><h2 id="material-preview-title">附件预览</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <div id="material-preview-body"></div>
+  </dialog>
+  <dialog id="annual-dialog" aria-labelledby="annual-title">
+    <div class="dialog-heading"><h2 id="annual-title">导出年度资料包</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <p class="muted">按工作发生日期和当前筛选范围打包。</p>
+    <dl class="field-summary" id="annual-scope"></dl>
+    <fieldset id="annual-package-format" class="annual-package-format">
+      <legend>导出内容</legend>
+      <label class="check-label"><input id="annual-light" name="annual-format" type="radio" checked><span><strong>轻量包</strong><small>Word、Excel、附件清单和飞书原件链接</small></span></label>
+      <label class="check-label"><input id="annual-full" name="annual-format" type="radio"><span><strong>原件包</strong><small>加上工作簿上传的原件，飞书关联原件仍通过链接打开</small></span></label>
+    </fieldset>
+    <p id="annual-status" class="muted" role="status"></p>
+    <p id="annual-error" class="error" role="alert"></p>
+    <ul id="annual-jobs" class="material-file-list" aria-label="最近导出任务"></ul>
+    <div class="form-actions"><button type="button" class="quiet outline" data-close>关闭</button><button id="annual-generate" class="primary" type="button">生成年度 ZIP</button></div>
+  </dialog>
   <dialog id="material-dialog" aria-labelledby="material-dialog-title">
     <form id="material-form">
       <div class="dialog-heading">
         <h2 id="material-dialog-title">新增资料</h2>
         <button type="button" class="icon-button" data-close aria-label="关闭">×</button>
       </div>
+      <p class="form-error error upload-error" role="alert"></p>
+      <section id="material-transfer-progress" class="upload-activity" aria-label="本次附件传输" hidden>
+        <p id="material-transfer-status" role="status"></p><progress id="material-transfer-meter" aria-label="当前附件进度" max="100"></progress>
+        <button id="material-transfer-minimize" class="quiet outline" type="button" hidden>返回上传中心</button>
+      </section>
       <label>事项标题<input id="material-title" maxlength="160" required></label>
+      <p id="material-upload-target" class="upload-target muted" aria-live="polite"></p>
+      <label class="material-file-pick">
+        <input id="material-files" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.mp4,.m4v,.mov,.webm,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv,.mp3,.m4a,.aac,.wav,.ogg,.opus,.flac,.amr">
+        <span class="file-pick-button">＋ 选择照片、视频、音频或文档</span>
+        <small id="material-upload-limit">可一次选择多份附件，系统自动分批上传。</small>
+      </label>
+      <p id="material-picked-summary" class="material-picked-summary" role="status" hidden></p>
+      <button id="material-clear-files" class="quiet outline" type="button" hidden>清空已选文件</button>
+      <ul id="material-selected" class="material-file-list" aria-label="本次选择的附件"></ul>
+      <ul id="material-existing" class="material-file-list"></ul>
+      <details id="material-drive-entry" class="material-drive-entry">
+        <summary>关联飞书原件</summary>
+        <p class="muted small">大视频和长录音可以先存到飞书云盘，再粘贴文件或文件夹链接。</p>
+        <label>飞书原件链接<input id="material-drive-url" type="url" maxlength="2048" placeholder="https://…feishu.cn/…" autocomplete="off"></label>
+      </details>
+      <label id="material-cover-field" hidden>代表照片<select id="material-cover"></select></label>
       <div class="form-row">
         <label>工作日期<input id="material-date" type="date" min="1000-01-01" max="9999-12-31" required></label>
-        <label>项目<input id="material-project" maxlength="80" list="material-projects" placeholder="留空放入待整理"><datalist id="material-projects"></datalist></label>
+        <label>项目<input id="material-project" maxlength="80" list="material-projects" placeholder="例如 安全与培训"><datalist id="material-projects"></datalist><small>用于把同类资料归组，可跨多个事项。</small></label>
       </div>
-      <label>关联工作事项<select id="material-task"><option value="">暂不关联</option></select></label>
+      <label>关联工作事项<select id="material-task"><option value="">暂不关联</option></select><small>连接这份资料对应的那一条具体事项。</small></label>
       <label>成果说明<textarea id="material-outcome" rows="3" maxlength="4000" placeholder="记录已经完成的工作和结果"></textarea></label>
-      <label class="material-file-pick">选择照片或文件
-        <input id="material-files" type="file" multiple accept=".jpg,.jpeg,.png,.webp,.gif,.heic,.heif,.pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.txt,.csv">
-        <small>每次最多 10 份，单份 25 MB，合计 75 MB。</small>
-      </label>
-      <ul id="material-existing" class="material-file-list"></ul>
-      <label id="material-cover-field" hidden>代表照片<select id="material-cover"></select></label>
-      <p class="form-error error" role="alert"></p>
-      <button id="material-save" type="submit" class="primary">保存资料</button>
-      <button id="material-delete" type="button" class="quiet danger" hidden>删除该条资料</button>
+
+      <div class="form-actions"><button id="material-delete" type="button" class="quiet danger" hidden>删除该条资料</button><button id="material-discard-transfer" type="button" class="quiet" hidden>结束这次上传</button><button id="material-save" type="submit" class="primary">保存资料</button></div>
+    </form>
+  </dialog>
+  <dialog id="work-date-dialog" aria-labelledby="work-date-title">
+    <form id="work-date-form">
+      <div class="dialog-heading"><h2 id="work-date-title">查看工作清单</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+      <label>选择工作日期<input id="selected-date" type="date" required></label>
+      <button type="submit" class="primary">查看这一天</button>
     </form>
   </dialog>
   <dialog id="task-dialog"><form id="task-form"><div class="dialog-heading"><h2 id="task-form-title">新增事项</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
@@ -116,11 +306,6 @@
     <p class="muted">生成 Excel 文件，方便整理周报、月报。</p><div class="form-row"><label>开始日期<input id="export-from" type="date" required></label><label>结束日期<input id="export-to" type="date" required></label></div>
     <label>日期口径<select id="export-basis"><option value="planned">按计划日期</option><option value="archived">按归档日期</option></select></label><label>事项范围<select id="export-status"><option value="all">全部事项</option><option value="active">未归档</option><option value="archived">已归档</option></select></label><p class="form-error error" role="alert"></p><button type="submit" class="primary">导出 Excel</button><a id="download-link" class="download-link" hidden download>保存 Excel 文件</a>
   </form></dialog>
-  <dialog id="settings-dialog"><div class="dialog-heading"><h2>设置</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
-    <div class="account-summary"><span class="account-avatar" aria-hidden="true">✓</span><div><strong id="account-name"></strong><p id="account-username" class="muted small"></p></div></div><h3>掌心助理联动</h3><p class="muted">接口已预留，尚未连接掌心助理。只有你生成并配置令牌后，其他服务才能访问记录。</p><p id="integration-status"></p><label>允许的权限<select id="integration-scope"><option value="read">只读：查看事项和变更</option><option value="write">读写：查看、新增和修改事项</option></select></label>
-    <div class="button-row"><button id="generate-token" class="quiet">生成联动令牌</button><button id="revoke-token" class="quiet danger">撤销令牌</button></div><div id="token-panel" hidden><p class="muted">令牌只显示这一次，请保存到对接服务的安全配置中。重新生成会撤销旧令牌。</p><textarea id="integration-token" readonly rows="3" aria-label="联动令牌"></textarea></div><p id="settings-error" class="error" role="alert"></p>
-    <hr><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><p class="muted small">掌心工作簿 1.2.0 · 日期按北京时间</p>
-  </dialog>
   <dialog id="password-dialog"><form id="password-form"><div class="dialog-heading"><h2 id="password-heading">修改账号密码</h2><button id="password-close" type="button" class="icon-button" data-close aria-label="关闭">×</button></div><p class="muted">使用至少8个字符的新密码。修改后，此账号的其他设备和联动令牌会退出授权，并生成新的恢复码。</p><label>原密码<input id="old-password" type="password" autocomplete="current-password" required maxlength="200"></label><label>新密码<input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label><label>再次输入新密码<input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="200" required></label><p class="form-error error" role="alert"></p><button type="submit" class="primary">保存新密码</button></form></dialog>
   <dialog id="recovery-dialog" aria-labelledby="recovery-title" aria-describedby="recovery-description">
     <h2 id="recovery-title">保存账号恢复码</h2>
@@ -135,5 +320,5 @@
     <p class="recovery-note">可以直接继续，工作记录会照常保存在服务器。忘记密码且没有恢复码时，请联系维护者。</p>
   </dialog>
   <dialog id="detail-dialog"><div class="dialog-heading"><h2>事项详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div><div id="detail-body"></div></dialog>
-  <div id="toast" role="status" hidden></div><script type="module" src="app.js"></script>
+  <div id="toast" hidden><span id="toast-message" role="status"></span><button id="toast-action" class="quiet" type="button" hidden>查看归档</button></div><script type="module" src="app.js"></script>
 </body></html>

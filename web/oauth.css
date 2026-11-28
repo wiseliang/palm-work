@@ -1,0 +1,10 @@
+.oauth-card { width:min(100% - 32px,460px); margin:clamp(28px,9vh,80px) auto; padding:clamp(18px,5vw,32px); color:#203249; }
+.oauth-product { font-weight:700; color:#52635a; }
+.oauth-card h1 { margin:6px 0 14px; font-size:clamp(25px,6vw,32px); }
+.oauth-card p { line-height:1.65; }
+.oauth-access { display:grid; grid-template-columns:auto minmax(0,1fr); gap:10px 16px; margin:20px 0; padding:14px 0; border-block:1px solid #d5dfd4; }
+.oauth-access dt,.oauth-access dd { margin:0; overflow-wrap:anywhere; }
+.oauth-access dd { font-weight:650; }
+.oauth-access small { display:block; color:#52635a; }
+.oauth-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.oauth-switch { margin-top:12px; }

@@ -24,12 +24,19 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     const old=tokenFrom(req);if(old)db.prepare('DELETE FROM sessions WHERE hash=?').run(hash(old));
     const token=randomBytes(32).toString('base64url');db.prepare('DELETE FROM sessions WHERE expires<?').run(Date.now());db.prepare('INSERT INTO sessions(hash,expires,user_id) VALUES(?,?,?)').run(hash(token),Date.now()+30*86400000,userId);res.cookie(cookieName,token,cookieOptions);
   }
+  function clearSession(req,res) {
+    const token=tokenFrom(req);
+    if (token) db.prepare('DELETE FROM sessions WHERE hash=?').run(hash(token));
+    res.clearCookie(cookieName,{...cookieOptions,maxAge:undefined});
+  }
   function auth(req,res,next){
     const route=req.path.replace(/^\/api(?=\/)/,''),bearer=req.get('authorization');
     if(bearer){
       if(!route.startsWith('/v1/'))return res.status(401).json({error:'请使用登录会话'});
       const token=bearer.startsWith('Bearer ')?db.prepare('SELECT i.scope,u.* FROM integrations i JOIN users u ON u.id=i.user_id WHERE i.hash=?').get(hash(bearer.slice(7))):null;
       if(!token||token.must_change)return res.status(401).json({error:'联动令牌无效或已撤销'});
+      const reviewRoute=/^\/v1\/review(?:\/[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})?\/?$/i.test(route);
+      if ((token.scope==='review')!==reviewRoute) return res.status(403).json({error:'此令牌的授权范围不含该接口'});
       if(!['GET','HEAD'].includes(req.method)&&token.scope!=='write')return res.status(403).json({error:'此令牌只允许读取'});
       req.user=token;req.integration=true;res.set('X-Palm-User',req.user.id);return next();
     }
@@ -44,7 +51,7 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     let item=attempts.get(key);if(!item){if(attempts.size>=10000)fail(429,'请求过多，请稍后重试');item={count:0,until:now+period};attempts.set(key,item);}
     if(++item.count>max)fail(429,'尝试次数过多，请稍后重试');
   }
-  const revoke=userId=>{db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);db.prepare('DELETE FROM integrations WHERE user_id=?').run(userId);};
+  const revoke=userId=>{db.prepare('DELETE FROM sessions WHERE user_id=?').run(userId);db.prepare('DELETE FROM integrations WHERE user_id=?').run(userId);db.prepare('DELETE FROM workbook_oauth_codes WHERE user_id=?').run(userId);};
   function transaction(fn){db.exec('BEGIN IMMEDIATE');try{const result=fn();db.exec('COMMIT');return result;}catch(e){db.exec('ROLLBACK');throw e;}}
   const newRecovery=()=>randomBytes(24).toString('base64url');
   app.get('/api/session',(req,res)=>{const u=session(req);res.json({authenticated:!!u,mustChange:!!u?.must_change,user:u?publicUser(u):null,today:today()});});
@@ -78,7 +85,7 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     if(user.id==='legacy-owner')rmSync(path.join(dataDir,'initial-password.txt'),{force:true});
     res.json({ok:true,mustChange:false,user:publicUser(user),recoveryCode:nextCode});
   });
-  app.post('/api/logout',auth,(req,res)=>{const token=tokenFrom(req);if(token)db.prepare('DELETE FROM sessions WHERE hash=?').run(hash(token));res.clearCookie(cookieName,{...cookieOptions,maxAge:undefined});res.json({ok:true});});
+  app.post('/api/logout',auth,(req,res)=>{clearSession(req,res);res.json({ok:true});});
   app.post('/api/password',auth,(req,res)=>{
     if(!matches(req.body.current,req.user.password_hash))fail(403,'原密码不正确');validPassword(req.body.password);
     if(req.body.password===req.body.current)fail(400,'新密码不能与原密码相同');
@@ -87,11 +94,26 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     if(req.user.id==='legacy-owner')rmSync(path.join(dataDir,'initial-password.txt'),{force:true});
     res.json({ok:true,recoveryCode:code,user:publicUser(req.user)});
   });
-  app.get('/api/integration',auth,(req,res)=>res.json({tokens:db.prepare('SELECT scope,created FROM integrations WHERE user_id=?').all(req.user.id)}));
+  app.get('/api/integration',auth,(req,res)=>res.json({tokens:db.prepare('SELECT scope,created,oauth_client AS client FROM integrations WHERE user_id=? ORDER BY created').all(req.user.id)}));
   app.post('/api/integration',auth,(req,res)=>{
-    if(!['read','write'].includes(req.body.scope))fail(400,'请选择联动权限');const token='pw_'+randomBytes(32).toString('base64url');
-    transaction(()=>{db.prepare('DELETE FROM integrations WHERE user_id=?').run(req.user.id);db.prepare('INSERT INTO integrations(hash,scope,created,user_id) VALUES(?,?,?,?)').run(hash(token),req.body.scope,new Date().toISOString(),req.user.id);});res.json({token,scope:req.body.scope});
+    const scope=req.body.scope;
+    if(!['read','write','review'].includes(scope))fail(400,'请选择联动权限');
+    const token='pw_'+randomBytes(32).toString('base64url');
+    transaction(()=>{
+      db.prepare("DELETE FROM integrations WHERE user_id=? AND oauth_client IS NULL AND (scope='review')=?").run(req.user.id,scope==='review'?1:0);
+      db.prepare('INSERT INTO integrations(hash,scope,created,user_id) VALUES(?,?,?,?)').run(hash(token),scope,new Date().toISOString(),req.user.id);
+    });
+    res.json({token,scope});
   });
-  app.post('/api/integration/revoke',auth,(req,res)=>{db.prepare('DELETE FROM integrations WHERE user_id=?').run(req.user.id);res.json({ok:true});});
-  return auth;
+  app.post('/api/integration/revoke',auth,(req,res)=>{
+    const scope=req.body.scope;
+    if (scope!=null&&!['read','write','review'].includes(scope)) fail(400,'请选择联动权限');
+    transaction(()=>{
+      if (scope==null) db.prepare('DELETE FROM integrations WHERE user_id=?').run(req.user.id);
+      else db.prepare("DELETE FROM integrations WHERE user_id=? AND (scope='review')=?").run(req.user.id,scope==='review'?1:0);
+      if (scope==null||scope==='review') db.prepare('DELETE FROM workbook_oauth_codes WHERE user_id=?').run(req.user.id);
+    });
+    res.json({ok:true});
+  });
+  return Object.assign(auth,{browserSession:session,sessionToken:tokenFrom,clearSession,limit});
 }

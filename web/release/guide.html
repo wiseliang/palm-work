@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#18354f">
+  <meta name="theme-color" content="#173f34">
   <title>掌心工作簿 · 年度资料库使用指南</title>
   <link rel="icon" href="../icon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="release.css">
@@ -17,7 +17,7 @@
   </header>
   <main class="frame guide-main">
     <header class="guide-title">
-      <p class="version">掌心工作簿 v1.2.0</p>
+      <p class="version">掌心工作簿 v1.9.0</p>
       <h1>年度资料库使用指南</h1>
       <p class="standfirst">以一项安全培训为例，从保存照片和签到表，到按年导出完整材料。</p>
       <a class="button button-quiet screen-only" href="annual-guide.pdf" download="掌心工作簿_年度资料库图文使用指南.pdf">下载 PDF 指南</a>
@@ -51,16 +51,16 @@
           <div class="instruction-grid">
             <div>
               <ol>
-                <li>进入「年度资料库」，点「新增资料」。</li>
+                <li>进入「资料」，点「新增资料」。</li>
                 <li>填写事项标题和实际工作日期，补充项目与成果。项目一时想不起来可以留空，之后在「待整理」中补填。</li>
-                <li>点「选择照片或文件」，选照片、Word、Excel、PDF 等材料。若选了可预览的照片，可以指定「代表照片」。</li>
-                <li>点「保存资料」，看到「资料已保存到服务器」即可。</li>
+                <li>点「选择照片、视频、音频或文档」，选照片、Word、Excel、PDF 等材料。若选了可预览的照片，可以指定「代表照片」。</li>
+                <li>有选附件时点「开始上传」，在资料页的「上传中心」查看手机传输和飞书备份进度。</li>
               </ol>
-              <p class="note"><strong>示例</strong> 事项填「安全培训」，成果写「完成培训和应急演练」，再上传现场照片和签到表。单次最多 10 份，单份不超过 25 MB，合计不超过 75 MB。</p>
+              <p class="note"><strong>示例</strong> 事项填「安全培训」，成果写「完成培训和应急演练」，再上传现场照片和签到表。附件按照片、视频、音频和文档分组，传输时逐份显示百分比。Android 显示「可以切到其他应用」后，手机会使用后台上传服务；文件传完后服务器继续保存到飞书。网页端在交给服务器前需保持页面打开。传完前中断，可从「资料 → 上传中心 → 继续上次上传」补传。同一条资料按文件内容跳过重复附件。</p>
               <p>微信中收到的文件，可以先保存到手机，再从文件选择器上传。</p>
             </div>
             <figure class="instruction-figure">
-              <img src="add-material.png" alt="新增资料表单，包含工作日期、关联事项、成果说明、选择文件和代表照片">
+              <img src="screens/upload.webp" alt="新增资料界面，已选择两份附件，按类型分组">
               <figcaption>填写工作信息，选好文件后保存。</figcaption>
             </figure>
           </div>
@@ -74,13 +74,13 @@
               <ol>
                 <li>如果工作已在清单中，点开事项标题，再点「工作资料」。已完成归档的事项也可以从「归档」中打开。</li>
                 <li>从资料库新增或编辑时，也可在「关联工作事项」里选择一项已有工作。</li>
-                <li>到资料库按年份、项目筛选，或者输入事项、成果、文件名中的关键词。勾选「待整理」可找出项目留空的记录。</li>
+                <li>在「资料」点「筛选」选择年份、项目，或者输入事项、成果、文件名中的关键词。勾选「待整理」可找出项目留空的记录。</li>
               </ol>
               <p class="note">年度归属按工作日期计算。次年补传上一年的培训照片，把工作日期填成培训当天即可。</p>
             </div>
             <figure class="instruction-figure">
               <img src="task-detail.png" alt="归档的安全培训事项详情，底部有工作资料和恢复事项两个按钮">
-              <figcaption>在事项详情中点「工作资料」，直接补传。</figcaption>
+              <figcaption>在事项详情中点「工作资料」，可查看已关联资料或新增资料。</figcaption>
             </figure>
           </div>
         </section>
@@ -91,9 +91,9 @@
           <div class="instruction-grid">
             <div>
               <ol>
-                <li>在「年度资料库」选年份。要导出全年，选「所有项目」，清空关键词并取消「待整理」。要交某一项目，则保留相应筛选条件。</li>
-                <li>确认条数，点「下载年度包」，将 ZIP 保存到手机或电脑。</li>
-                <li>完整解压后，再打开 Word 总结或 Excel 台账。点击 Excel「附件清单」里的相对链接，或按路径找包里的原件。</li>
+                <li>在「回顾」点「筛选」，选择年份。要导出全年，选「所有项目」，清空关键词并取消「待整理」。要交某一项目，则保留相应筛选条件。</li>
+                <li>展开「导出与飞书看板」，点「导出年度资料包」，核对范围、选择完整包或轻量包，再点「生成年度 ZIP」。到「我的 → 导出任务」查看进度。</li>
+                <li>下载完整包并解压后，再打开 Word 总结或 Excel 台账。点击 Excel「附件清单」里的相对链接，或按路径找包里的原件。</li>
               </ol>
               <dl class="package-list">
                 <div><dt>Word 总结</dt><dd>按项目排好事项、日期与成果，插入可识别的代表照片。通用版式可继续编辑。</dd></div>
@@ -103,7 +103,7 @@
               <p class="screen-only"><a href="annual-example.zip" download="掌心工作簿_年度资料样包.zip">下载示例年度包</a></p>
             </div>
             <figure class="instruction-figure">
-              <img src="export-controls.png" alt="年度资料库的年份、项目、关键词、待整理选项与下载年度包链接">
+              <img src="export-controls.png" alt="年度资料包的确认面板，显示筛选范围、文件内容和生成按钮">
               <figcaption>下载范围以当前筛选结果为准。</figcaption>
             </figure>
           </div>
@@ -112,13 +112,18 @@
         <section class="guide-section" id="storage">
           <p class="step-tag" aria-hidden="true">05</p>
           <h2>保存位置与备份</h2>
-          <p>照片、原件和记录保存在当前服务器。同一账号在手机和电脑上可查看自己的资料。下载年度包后，ZIP 也会保存到你选定的本地位置。</p>
+          <p>工作记录保存在服务器。列表标注附件原件在本地还是飞书。同一账号在手机和电脑上可查看自己的资料。下载年度包后，ZIP 也会保存到你选定的本地位置。</p>
           <p>数据库和原件每日一起备份，保留最近 14 份。备份目前也在这台服务器上。重要年度材料可另存一份到电脑或移动硬盘。</p>
           <p class="note">若手机上找不到文件保存入口，可在电脑浏览器登录同一账号下载。</p>
         </section>
       </div>
     </div>
-  </main>
+    <section class="note">
+      <h2>关联飞书原件</h2>
+      <p>将批量照片或大文件用飞书客户端上传到私有文件夹。打开工作簿资料详情，在「飞书原件」粘贴链接；首次核对前完成飞书目录只读授权。再次核对可查看新增、移除和变更。</p>
+      <p>年度导出默认选中轻量包，包含 Word、Excel 和附件链接。原件包额外打包工作簿上传的文件，关联的个人飞书原件仍从飞书打开。</p>
+    </section>
+    </main>
   <footer class="site-footer frame"><span>掌心工作簿 · 年度资料库</span><a href="./">返回发布页</a></footer>
 </body>
 </html>
