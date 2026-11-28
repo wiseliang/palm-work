@@ -203,10 +203,43 @@
     <main id="account-workspace" class="workspace" hidden><h1 id="account-title" tabindex="-1">我的</h1>
     <div class="account-summary"><span class="account-avatar" aria-hidden="true">✓</span><div><strong id="account-name"></strong><p id="account-username" class="muted small"></p></div></div><section class="dialog-section"><h3>掌心助理联动</h3><p class="muted">掌心助理绑定后，可以在对话里跨月份、项目查资料，也能追问原文出处。授权可随时撤销。</p><p id="integration-status"></p><label>允许的权限<select id="integration-scope"><option value="review">总结只读：按对话查询本账号资料和摘录</option><option value="read">事项只读：查看事项和变更</option><option value="write">读写：查看、新增和修改事项</option></select></label>
     <div class="button-row"><button id="generate-token" class="quiet">生成联动令牌</button><button id="revoke-token" class="quiet danger">撤销所选类型令牌</button></div><div id="token-panel" hidden><p class="muted">令牌只显示这一次，请保存到对接服务的安全配置中。重新生成会撤销同类的手动令牌。撤销总结权限会同时撤销一键授权。</p><textarea id="integration-token" readonly rows="3" aria-label="联动令牌"></textarea></div><p id="settings-error" class="error" role="alert"></p></section>
+    <section class="dialog-section" aria-labelledby="partners-title">
+      <h3 id="partners-title">亲密号</h3>
+      <p class="muted">双方确认后，可互相查看待办、待汇报、归档事项及资料记录的标题和成果说明。附件原件和独立文字稿仍保存在各自账号，可随时解绑。</p>
+      <div class="button-row"><button id="partner-invite" class="quiet outline" type="button">生成邀请码</button><button id="partner-refresh" class="quiet" type="button">刷新绑定</button></div>
+      <label id="partner-code-panel" hidden>邀请码有效期 24 小时<input id="partner-code" type="text" readonly spellcheck="false"></label>
+      <form id="partner-join" class="partner-join">
+        <label>对方的邀请码<input id="partner-code-input" required maxlength="16" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+        <button class="quiet outline" type="submit">申请绑定</button>
+      </form>
+      <p id="partner-status" class="muted small" role="status"></p>
+      <ul id="partner-links" class="partner-links"></ul>
+    </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.9.0 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.10.0 · 日期按北京时间</p>
     </main>
   </div>
+  <dialog id="partner-work-dialog" aria-labelledby="partner-work-title">
+    <div class="dialog-heading"><h2 id="partner-work-title">亲密号工作记录</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <form id="partner-work-form">
+      <div class="form-row"><label>开始日期<input id="partner-from" type="date" required></label><label>结束日期<input id="partner-to" type="date" required></label></div>
+      <label>查看内容<select id="partner-work-type"><option value="tasks">工作事项</option><option value="materials">资料记录</option></select></label>
+      <button class="quiet outline" type="submit">查询</button>
+    </form>
+    <p id="partner-work-status" class="muted small" role="status"></p>
+    <div id="partner-work-list" class="partner-links"></div>
+    <button id="partner-more" class="quiet outline" type="button" hidden>显示更多</button>
+  </dialog>
+  <dialog id="recognition-dialog" aria-labelledby="recognition-heading">
+    <div class="dialog-heading"><h2 id="recognition-heading">文字识别稿</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <p id="recognition-status" class="muted" role="status"></p>
+    <div id="recognition-fields" hidden>
+      <label>建议主题<input id="recognition-title" maxlength="200"></label>
+      <label>识别全文<textarea id="recognition-text" rows="10" spellcheck="false"></textarea></label>
+      <p id="recognition-limit" class="small muted"></p>
+      <div class="button-row"><button id="recognition-task" class="primary" type="button">生成事项草稿</button><a id="recognition-document" class="quiet outline" download>下载识别原稿 Word</a></div>
+    </div>
+  </dialog>
   <dialog id="material-review-dialog" aria-labelledby="material-review-dialog-title">
     <div class="dialog-heading"><h2 id="material-review-dialog-title">回顾提纲</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     <p id="material-review-scope" class="muted"></p>
@@ -300,7 +333,7 @@
     <div class="form-row"><label>优先级<select id="task-priority"><option value="normal">普通</option><option value="high">重要</option></select></label><label>汇报对象<input id="task-report-to" maxlength="200" placeholder="选填"></label></div>
     <label id="report-check" class="check-label"><input id="task-needs-report" type="checkbox">完成后转入待汇报</label>
     <label>备注<textarea id="task-notes" rows="4" maxlength="10000" placeholder="进展、补充说明或汇报要点"></textarea></label>
-    <p class="form-error error" role="alert"></p><button type="submit" class="primary">保存事项</button>
+    <p id="task-ocr-note" class="small muted" hidden></p><p class="form-error error" role="alert"></p><button type="submit" class="primary">保存事项</button>
   </form></dialog>
   <dialog id="export-dialog"><form id="export-form"><div class="dialog-heading"><h2>导出工作记录</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     <p class="muted">生成 Excel 文件，方便整理周报、月报。</p><div class="form-row"><label>开始日期<input id="export-from" type="date" required></label><label>结束日期<input id="export-to" type="date" required></label></div>

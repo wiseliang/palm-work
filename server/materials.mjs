@@ -12,7 +12,7 @@ import { date, fail, today } from './store.mjs';
 import { installTransfers } from './material-transfers.mjs';
 import { installDriveLinks } from './material-drive-links.mjs';
 import { installExportJobs } from './material-export-jobs.mjs';
-import { installTextSearch, textMatch } from './material-text-search.mjs';
+import { installTextSearch, textMatch, recognitionFormats } from './material-text-search.mjs';
 import { installTranscripts } from './material-transcripts.mjs';
 
 const exporter = fileURLToPath(new URL('./annual_export.py', import.meta.url));
@@ -962,6 +962,42 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       safeRemove(dir);
     }
   });
+  function recognizedSource(req) {
+    const file=db.prepare(`SELECT f.*,r.occurred FROM material_files f JOIN material_records r
+      ON r.id=f.record_id WHERE f.id=? AND r.user_id=?`).get(req.params.id,req.user.id);
+    if (!file) fail(404,'找不到这个附件');
+    if (!recognitionFormats.has(file.ext)) fail(422,'此文件格式暂不支持生成文字稿');
+    return file;
+  }
+  function recognizedContent(file) {
+    const content=textSearch.recognition(file);
+    if (content.state!=='ready') fail(409,'暂无可用文字稿');
+    return content;
+  }
+  app.get('/api/materials/files/:id/recognition',(req,res)=>{
+    const file=recognizedSource(req);
+    res.json({...textSearch.recognition(file),name:file.name,occurred:file.occurred});
+  });
+  let wordWorkers=0;
+  app.get('/api/materials/files/:id/recognition/document',async(req,res)=>{
+    const file=recognizedSource(req);
+    const content=recognizedContent(file);
+    if (wordWorkers>=2) fail(429,'正在生成其他文字稿，请稍后再试');
+    const signal=AbortSignal.any([requestClosed(res),AbortSignal.timeout(15_000)]);
+    wordWorkers++;
+    try {
+      const document=await textSearch.document(content,signal);
+      if (!res.destroyed) res.attachment('识别稿_'+file.name.replace(/\.[^.]+$/,'')+'.docx').send(document);
+    } finally { wordWorkers--; }
+  });
+  app.post('/api/materials/files/:id/recognition/task',(req,res)=>{
+    const file=recognizedSource(req);
+    recognizedContent(file);
+    const result=store.create({...req.body,source:'ocr',external_id:file.id},req.user.id);
+    if (result.task.status==='deleted') fail(409,'这份文字稿此前生成的事项已删除，请手动新建事项');
+    res.status(result.duplicate?200:201).json(result);
+  });
+
   app.get('/api/materials/files/:id', async (req, res, next) => {
     const file = db.prepare('SELECT f.* FROM material_files f JOIN material_records r ON r.id=f.record_id WHERE f.id=? AND r.user_id=?').get(req.params.id, req.user.id);
     if (!file) fail(404, '找不到这个附件');

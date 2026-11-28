@@ -1,0 +1,101 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createApp } from '../server/app.mjs';
+
+test('文字稿转换保留出处，亲密号由双方确认且解绑立即收回', async () => {
+  const dir=mkdtempSync(join(tmpdir(),'palm-collaboration-'));
+  const service=createApp({dataDir:dir,basePath:'',initialPassword:'initial-collaboration-2026'});
+  const server=service.app.listen(0,'127.0.0.1');
+  await new Promise(resolve=>server.once('listening',resolve));
+  const root='http://127.0.0.1:'+server.address().port+'/api/';
+  async function register(username) {
+    const response=await fetch(root+'register',{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({username,password:'collaboration-fixture-2026',passwordConfirm:'collaboration-fixture-2026'})});
+    assert.equal(response.status,201);
+    const cookie=response.headers.get('set-cookie').split(';')[0];
+    const {user}=await response.json();
+    return {
+      user,
+      request(route,options={}) {
+        const {body,method='GET',headers={}}=options;
+        return fetch(root+route,{method,headers:{cookie,...headers,...(body&&!(body instanceof FormData)?{'Content-Type':'application/json'}:{})},
+          body:body instanceof FormData ? body : body&&JSON.stringify(body)});
+      }
+    };
+  }
+  const request=(client,route,body={},method='POST')=>client.request(route,{method,body});
+  try {
+    const owner=await register('fixture_owner'), guest=await register('fixture_guest'), outsider=await register('fixture_other');
+    const day='2026-11-27';
+    const text='班组会议纪要\n设备检查完成，周五复核现场。';
+    const form=new FormData();
+    form.set('metadata',JSON.stringify({title:'会议记录样本',project:'设备维护',occurred:day,outcome:'记录整改情况'}));
+    form.set('files',new Blob([text],{type:'text/plain'}),'会议文字稿.txt');
+    const saved=await request(owner,'materials/upload',form);
+    assert.equal(saved.status,201);
+    const {record}=await saved.json();
+    const route='materials/files/'+record.files[0].id+'/recognition';
+    assert.equal((await guest.request(route)).status,404);
+    let manuscript;
+    for(let retries=0;retries<35;retries++){
+      const response=await owner.request(route);
+      assert.equal(response.status,200);
+      manuscript=await response.json();
+      if(manuscript.state==='ready')break;
+      await new Promise(resolve=>setTimeout(resolve,400));
+    }
+    assert.equal(manuscript.title,'班组会议纪要');
+    assert.equal(manuscript.text,text);
+    const word=await owner.request(route+'/document');
+    assert.equal(word.status,200);
+    assert.match(word.headers.get('content-type'),/wordprocessingml/);
+    assert.equal(Buffer.from(await word.arrayBuffer()).subarray(0,2).toString(),'PK');
+    const taskInput={title:manuscript.title,notes:manuscript.text,planned_date:day};
+    const converted=await request(owner,route+'/task',taskInput);
+    assert.equal(converted.status,201);
+    const {task}=await converted.json();
+    assert.equal(task.source,'ocr');
+    assert.equal(task.external_id,record.files[0].id);
+    assert.equal((await request(owner,route+'/task',taskInput)).status,200);
+    assert.equal((await owner.request('v1/tasks/'+task.id)).status,200);
+    assert.equal((await guest.request('v1/tasks/'+task.id)).status,404);
+
+    const {token}=await (await request(owner,'integration',{scope:'write'})).json();
+    const invite=await request(owner,'work-partners/invite');
+    assert.equal(invite.status,201);
+    const {code}=await invite.json();
+    const links=async client=>(await (await client.request('work-partners')).json()).links;
+    const [{id}]=await links(owner);
+    const shared='work-partners/'+id+'/work?from='+day+'&to='+day;
+    assert.equal((await owner.request(shared,{headers:{Authorization:'Bearer '+token}})).status,401);
+    assert.equal((await owner.request(shared)).status,404);
+    assert.equal((await request(owner,'work-partners/join',{code})).status,409);
+    assert.equal((await request(guest,'work-partners/join',{code})).status,200);
+    assert.equal((await request(outsider,'work-partners/join',{code})).status,404);
+    assert.equal((await guest.request(shared)).status,404);
+    assert.equal((await request(guest,'work-partners/'+id+'/approve')).status,409);
+    assert.equal((await request(outsider,'work-partners/'+id+'/approve')).status,404);
+    assert.equal((await request(owner,'work-partners/'+id+'/approve')).status,200);
+    assert.equal((await outsider.request(shared)).status,404);
+    assert.deepEqual((await (await guest.request(shared)).json()).rows,[{
+      title:manuscript.title,notes:text,date:day,kind:'todo',status:'active'
+    }]);
+    const otherTask=await request(guest,'v1/tasks',{title:'对方的计划',planned_date:day});
+    assert.equal(otherTask.status,201);
+    assert.equal((await (await owner.request(shared)).json()).rows[0].title,'对方的计划');
+    assert.deepEqual((await (await guest.request(shared+'&type=materials')).json()).rows,[{
+      title:'会议记录样本',project:'设备维护',date:day,outcome:'记录整改情况'
+    }]);
+    assert.equal((await guest.request(route+'/document')).status,404);
+    assert.equal((await request(guest,'work-partners/'+id,{},'DELETE')).status,200);
+    assert.equal((await guest.request(shared)).status,404);
+    assert.equal((await owner.request(shared)).status,404);
+  } finally {
+    await new Promise(resolve=>server.close(resolve));
+    service.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});

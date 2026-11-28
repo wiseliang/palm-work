@@ -7,6 +7,7 @@ if (androidVersion) {
 }
 const escape=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const nowDate=()=>new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Shanghai',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+let taskDraft=null;
 let selected=nowDate(),kind='todo',archive=false,tasks=[],upcoming=[],editing=null,requestId=0,mustChange=false,toastTimer,downloadUrl,authEpoch=0,currentUser=null;
 function notify(message, followup){
   const toast=$('#toast'), action=$('#toast-action');
@@ -47,6 +48,8 @@ async function api(route,{method='GET',body,raw=false,headers={},signal,progress
 }
 function logoutUI(){
   materials.reset();
+  clearPartnerState();
+  taskDraft=null;
   authEpoch++;requestId++;currentUser=null;mustChange=false;tasks=[];upcoming=[];editing=null;archive=false;kind='todo';selected=nowDate();
   $('#task-list').replaceChildren();$('#upcoming-list').replaceChildren();$('#sidebar-display').textContent='';$('#detail-body').replaceChildren();$('#app-view').hidden=true;$('#login-view').hidden=false;
   for(const d of document.querySelectorAll('dialog'))d.close();
@@ -352,13 +355,43 @@ $('#archive-next').onclick=()=>shiftArchive(1);
 $('#archive-current').onclick=()=>{archiveAnchor=nowDate();load();};
 $('#archive-filter-form').onsubmit=e=>{e.preventDefault();load();};
 function editTask(task=null){
+  taskDraft=null;
+  $('#task-ocr-note').hidden=true;
   editing=task;$('#task-form').reset();$('#task-form-title').textContent=task?'编辑事项':'新增事项';$('#task-title').value=task?.title??'';$('#task-date').value=task?.planned_date??selected;$('#task-kind').value=task?.kind??kind;$('#task-kind').disabled=!!task;$('#task-priority').value=task?.priority??'normal';$('#task-needs-report').checked=!!task?.needs_report;$('#task-report-to').value=task?.report_to??'';$('#task-notes').value=task?.notes??'';$('#report-check').hidden=$('#task-kind').value==='report';openDialog('#task-dialog');
+}
+function openTaskDraft(draft) {
+  editTask();
+  taskDraft=draft;
+  $('#task-form-title').textContent='核对文字稿事项';
+  $('#task-kind').value='todo';
+  $('#report-check').hidden=false;
+  $('#task-title').value=draft.title;
+  $('#task-date').value=draft.date;
+  $('#task-notes').value=draft.notes.slice(0,10000);
+  const hint=$('#task-ocr-note');
+  hint.textContent=draft.notes.length>10000
+    ? '备注保留前 10000 字。可在事项详情打开附件文字稿查看全文。'
+    : '确认主题、日期和备注后保存。事项详情可打开原附件的识别稿。';
+  hint.hidden=false;
 }
 $('#task-kind').onchange=()=>$('#report-check').hidden=$('#task-kind').value==='report';$('#new-task').onclick=()=>editTask();
 $('#task-form').addEventListener('submit',async e=>{
   e.preventDefault();const button=e.submitter;button.disabled=true;const error=$('#task-form .form-error');error.textContent='';
   const body={title:$('#task-title').value,planned_date:$('#task-date').value,priority:$('#task-priority').value,notes:$('#task-notes').value,report_to:$('#task-report-to').value,needs_report:$('#task-kind').value==='todo'&&$('#task-needs-report').checked};
-  try{if(editing)await api('v1/tasks/'+editing.id,{method:'PATCH',body:{...body,version:editing.version}});else await api('v1/tasks',{method:'POST',body:{...body,kind:$('#task-kind').value}});$('#task-dialog').close();notify('事项已保存');await load();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}
+  const draft=taskDraft;
+  try {
+    const result=editing
+      ? await api('v1/tasks/'+editing.id,{method:'PATCH',body:{...body,version:editing.version}})
+      : await api(draft?draft.route+'/task':'v1/tasks',{method:'POST',body:{...body,kind:$('#task-kind').value}});
+    $('#task-dialog').close();
+    notify(result.duplicate?'这份文字稿已生成事项':'事项已保存');
+    if (draft) {
+      selected=result.task.planned_date;
+      kind=result.task.kind;
+      showWorkspace('work',true);
+    } else await load();
+  } catch(err) { error.textContent=err.message; }
+  finally { button.disabled=false; }
 });
 async function actionTask(t,action,button){
   if(button)button.disabled=true;
@@ -376,7 +409,7 @@ async function actionTask(t,action,button){
 function details(t){
   $('#detail-dialog').dataset.taskId = t.id;
   const local=v=>new Date(v).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai'});
-  $('#detail-body').innerHTML=`<h3 class="detail-title">${escape(t.title)}</h3><p class="detail-meta">${escape(t.planned_date)} · ${t.kind==='todo'?'待办':'待汇报'} · ${t.status==='archived'?'已归档':'未归档'}</p>${t.report_to?`<p>汇报对象：${escape(t.report_to)}</p>`:''}<p class="detail-notes">${escape(t.notes||'暂无备注')}</p><p class="detail-meta">创建：${escape(local(t.created_at))}${t.completed_at?'<br>完成：'+escape(local(t.completed_at)):''}${t.archived_at?'<br>归档：'+escape(local(t.archived_at)):''}</p><div class="detail-actions"><button class="quiet" id="detail-materials">工作资料</button><button class="primary" id="detail-primary">${t.status==='archived'?'恢复事项':t.kind==='report'?'已汇报，归档':t.needs_report?'完成，转入待汇报':'完成并归档'}</button>${t.status==='active'?'<button class="quiet" id="detail-edit">编辑事项</button>':''}${t.status==='active'&&t.kind==='todo'?'<button class="quiet danger" id="detail-delete">删除待办</button>':''}</div>`;
+  $('#detail-body').innerHTML=`<h3 class="detail-title">${escape(t.title)}</h3><p class="detail-meta">${escape(t.planned_date)} · ${t.kind==='todo'?'待办':'待汇报'} · ${t.status==='archived'?'已归档':'未归档'}</p>${t.report_to?`<p>汇报对象：${escape(t.report_to)}</p>`:''}<p class="detail-notes">${escape(t.notes||'暂无备注')}</p><p class="detail-meta">创建：${escape(local(t.created_at))}${t.completed_at?'<br>完成：'+escape(local(t.completed_at)):''}${t.archived_at?'<br>归档：'+escape(local(t.archived_at)):''}</p><div class="detail-actions"><button class="quiet" id="detail-materials">${t.source==='ocr'?'查看原文字稿':'工作资料'}</button><button class="primary" id="detail-primary">${t.status==='archived'?'恢复事项':t.kind==='report'?'已汇报，归档':t.needs_report?'完成，转入待汇报':'完成并归档'}</button>${t.status==='active'?'<button class="quiet" id="detail-edit">编辑事项</button>':''}${t.status==='active'&&t.kind==='todo'?'<button class="quiet danger" id="detail-delete">删除待办</button>':''}</div>`;
   $('#detail-materials').onclick = async event => {
     const button = event.currentTarget;
     button.disabled = true;
@@ -402,13 +435,166 @@ $('#export-form').addEventListener('submit',async e=>{
     const link=$('#download-link');link.href=/PalmWork\//.test(navigator.userAgent)?'api/export?'+query:downloadUrl;link.download=`工作记录_${from}_${to}.xlsx`;link.hidden=false;link.click();notify('Excel 已生成，可再次点击保存文件');
   }catch(err){error.textContent=err.message;}finally{button.disabled=false;}
 });
+const partnerDialog=$('#partner-work-dialog');
+let partnerView=null, partnerRevision=0;
+
+function clearPartnerState() {
+  partnerRevision++;
+  partnerView=null;
+  $('#partner-links').replaceChildren();
+  $('#partner-work-list').replaceChildren();
+  $('#partner-work-status').textContent='';
+  $('#partner-status').textContent='';
+  $('#partner-code').value='';
+  $('#partner-code-panel').hidden=true;
+  $('#partner-join').reset();
+}
+
+function partnerNode(tag,text,classes='') {
+  const element=document.createElement(tag);
+  element.textContent=text;
+  element.className=classes;
+  return element;
+}
+
+async function refreshPartners() {
+  const owner=currentUser?.id;
+  try {
+    const {links}=await api('work-partners');
+    if (currentUser?.id!==owner) return;
+    const list=$('#partner-links');
+    list.replaceChildren();
+    for (const link of links) {
+      const caption=link.username ? (link.display_name===link.username?link.username:link.display_name+'（'+link.username+'）') : '已生成邀请码';
+      const state=link.accepted_at?'已绑定 · 双向只读':link.outgoing&&link.username?'对方已申请，待你确认':link.outgoing?'等待对方填写邀请码':'等待发起人确认';
+      const row=partnerNode('li','');
+      const actions=partnerNode('div','','button-row');
+      const action=(label,fn)=>{
+        const button=partnerNode('button',label,'quiet outline');
+        button.type='button';
+        button.onclick=()=>fn(button);
+        actions.append(button);
+      };
+      if (link.accepted_at) action('查看工作',()=>openPartnerWork(link.id,caption));
+      if (!link.accepted_at&&link.outgoing&&link.username) action('确认绑定',button=>{
+        if (!confirm('确认与 '+caption+' 绑定并双向共享工作内容？')) return;
+        return partnerAction(button,async()=>{
+          await api('work-partners/'+link.id+'/approve',{method:'POST',body:{}});
+          return '已确认绑定';
+        });
+      });
+      action(link.accepted_at?'解除绑定':'取消',button=>{
+        if (link.accepted_at&&!confirm('解除与 '+caption+' 的绑定？双方将无法再通过亲密号查看彼此的工作内容。')) return;
+        return partnerAction(button,async()=>{
+          await api('work-partners/'+link.id,{method:'DELETE',body:{}});
+          if (!link.username) {
+            $('#partner-code').value='';
+            $('#partner-code-panel').hidden=true;
+          }
+          return link.accepted_at?'已解除绑定':'已取消';
+        });
+      });
+      row.append(partnerNode('strong',caption),partnerNode('p',state,'detail-meta'),actions);
+      list.append(row);
+    }
+    if (!links.some(link=>!link.username&&link.outgoing)) {
+      $('#partner-code').value='';
+      $('#partner-code-panel').hidden=true;
+    }
+  } catch(error) { if (currentUser?.id===owner) $('#partner-status').textContent=error.message; }
+}
+
+async function partnerAction(button,fn) {
+  const owner=currentUser?.id;
+  button.disabled=true;
+  try {
+    const message=await fn();
+    if (currentUser?.id!==owner) return;
+    $('#partner-status').textContent=message;
+    await refreshPartners();
+  } catch(error) { if (currentUser?.id===owner) $('#partner-status').textContent=error.message; }
+  finally { button.disabled=false; }
+}
+
+$('#partner-invite').onclick=event=>partnerAction(event.currentTarget,async()=>{
+  const {code}=await api('work-partners/invite',{method:'POST',body:{}});
+  $('#partner-code').value=code;
+  $('#partner-code-panel').hidden=false;
+  $('#partner-code').select();
+  return '把邀请码交给对方。对方提交申请后，你可以在这里确认。';
+});
+$('#partner-refresh').onclick=()=>refreshPartners();
+$('#partner-join').onsubmit=event=>{
+  event.preventDefault();
+  if (!confirm('对方确认后，你们将可以互相查看工作事项和资料记录。提交申请？')) return;
+  return partnerAction(event.submitter,async()=>{
+    await api('work-partners/join',{method:'POST',body:{code:$('#partner-code-input').value}});
+    $('#partner-join').reset();
+    return '申请已提交，等待对方确认';
+  });
+};
+
+function openPartnerWork(id,caption) {
+  partnerView={id,page:0,query:null};
+  $('#partner-work-title').textContent=caption+'的工作记录';
+  $('#partner-from').value=monthStart();
+  $('#partner-to').value=nowDate();
+  $('#partner-work-type').value='tasks';
+  openDialog('#partner-work-dialog');
+  void loadPartnerWork();
+}
+
+async function loadPartnerWork(more=false) {
+  const view=partnerView;
+  if (!partnerDialog.open || !view) return;
+  const request=++partnerRevision;
+  const status=$('#partner-work-status');
+  const list=$('#partner-work-list');
+  const next=$('#partner-more');
+  next.hidden=true;
+  if (!more) {
+    view.query=new URLSearchParams({from:$('#partner-from').value,to:$('#partner-to').value,type:$('#partner-work-type').value});
+    view.page=0;
+    list.replaceChildren();
+  }
+  status.textContent='正在读取…';
+  try {
+    const {rows,hasMore}=await api('work-partners/'+encodeURIComponent(view.id)+'/work?'+new URLSearchParams([...view.query,['page',view.page+1]]));
+    if (request!==partnerRevision || !partnerDialog.open) return;
+    view.page++;
+    for (const row of rows) {
+      const entry=partnerNode('details','');
+      const metadata=row.kind ? [row.date,row.kind==='todo'?'待办':'待汇报',row.status==='archived'?'已归档':'未归档'] : [row.date,row.project||'待整理'];
+      entry.append(partnerNode('summary',row.title),partnerNode('p',metadata.join(' · '),'detail-meta'),
+        partnerNode('p',row.notes||row.outcome||'暂无说明','detail-notes'));
+      list.append(entry);
+    }
+    status.textContent=list.children.length?'共显示 '+list.children.length+' 条':'这个日期范围内没有记录';
+    next.hidden=!hasMore;
+  } catch(error) {
+    if (request!==partnerRevision || !partnerDialog.open) return;
+    if (error.status===404) list.replaceChildren();
+    status.textContent=error.message;
+  }
+}
+$('#partner-work-form').onsubmit=event=>{event.preventDefault();void loadPartnerWork();};
+$('#partner-more').onclick=()=>loadPartnerWork(true);
+partnerDialog.addEventListener('close',()=>{
+  if (partnerDialog.open) return;
+  partnerView=null;
+  partnerRevision++;
+  $('#partner-work-title').textContent='亲密号工作记录';
+  $('#partner-work-list').replaceChildren();
+  $('#partner-work-status').textContent='';
+});
+
 async function integrationStatus(){
   const {tokens}=await api('integration');
   const labels={read:'事项只读',write:'事项读写',review:'总结只读'};
   $('#integration-status').textContent=tokens.length?'已启用 '+[...new Set(tokens.map(token=>token.client?'掌心助理一键授权':labels[token.scope]))].join('、'):'尚未启用联动令牌';
 }
 $('#sidebar-account').onclick=()=>$('#settings-button').click();
-$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';showWorkspace('account',true);try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
+$('#settings-button').onclick=async()=>{$('#account-name').textContent=currentUser?.displayName??'';$('#account-username').textContent='账号：'+(currentUser?.username??'');$('#settings-error').textContent='';$('#token-panel').hidden=true;$('#integration-token').value='';showWorkspace('account',true);void refreshPartners();try{await integrationStatus();}catch(e){$('#settings-error').textContent=e.message;}};
 $('#generate-token').onclick=async e=>{if(!confirm('生成新令牌后，同类旧令牌会立即失效。继续吗？'))return;e.currentTarget.disabled=true;try{const r=await api('integration',{method:'POST',body:{scope:$('#integration-scope').value}});$('#integration-token').value=r.token;$('#token-panel').hidden=false;await integrationStatus();}catch(err){$('#settings-error').textContent=err.message;}finally{$('#generate-token').disabled=false;}};
 $('#revoke-token').onclick=async()=>{try{await api('integration/revoke',{method:'POST',body:{scope:$('#integration-scope').value}});$('#token-panel').hidden=true;$('#integration-token').value='';await integrationStatus();notify('联动令牌已撤销');}catch(e){$('#settings-error').textContent=e.message;}};
 function showPassword(forced=false){$('#password-form').reset();$('#password-heading').textContent=forced?'首次使用，请设置新密码':'修改访问密码';$('#password-close').hidden=forced;openDialog('#password-dialog');}
@@ -416,7 +602,7 @@ $('#password-dialog').addEventListener('cancel',e=>{if(mustChange)e.preventDefau
 $('#change-password').onclick=()=>showPassword();
 $('#password-form').addEventListener('submit',async e=>{e.preventDefault();const error=$('#password-form .form-error');error.textContent='';if($('#new-password').value!==$('#confirm-password').value){error.textContent='两次新密码不一致';return;}const button=e.submitter;button.disabled=true;try{const result=await api('password',{method:'POST',body:{current:$('#old-password').value,password:$('#new-password').value}});mustChange=false;currentUser=result.user;$('#password-dialog').close();$('#password-form').reset();notify('新密码已保存');showRecovery(result.recoveryCode);await load();}catch(err){error.textContent=err.message;}finally{button.disabled=false;}});
 $('#logout-button').onclick=async()=>{try{await api('logout',{method:'POST',body:{}});logoutUI();}catch(e){$('#settings-error').textContent=e.message;}};
-const materials = setupMaterials({api, notify, nowDate, openDialog, showTask: details, showLibrary:()=>showWorkspace('materials',true), account: () => currentUser?.id});
+const materials = setupMaterials({api, notify, nowDate, openDialog, showTask: details, showTaskDraft: openTaskDraft, showLibrary:()=>showWorkspace('materials',true), account: () => currentUser?.id});
 window.addEventListener('online',()=>{if(!$('#app-view').hidden&&!mustChange)load();});
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible'&&!$('#app-view').hidden&&!mustChange&&!document.querySelector('dialog[open]'))load();});
 try{const session=await api('session');if(session.authenticated){currentUser=session.user;await enter(session.mustChange);}else logoutUI();}catch(e){logoutUI();$('#login-error').textContent='暂时无法连接服务器，请检查网络后刷新。';}

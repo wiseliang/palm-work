@@ -1,4 +1,4 @@
-# 掌心工作簿 1.9.0
+# 掌心工作簿 1.10.0
 
 飞书接入的早期开发交接见 [HANDOFF.md](HANDOFF.md)。
 
@@ -136,3 +136,13 @@ Android v1.7 在工作簿识别到系统文件选择器的原件后，可用数�
 录音转写使用 FFmpeg 和本机的 SenseVoice / Silero VAD。设置 `PALM_WORK_SPEECH_DIR` 指向安装目录，目录内需要 `venv/bin/python`（安装 `sherpa-onnx` 和 `numpy`）、`model.int8.onnx`、`tokens.txt`、`silero_vad.onnx`。一次运行一个作业，每份录音处理前 30 分钟。服务器根据实测调整进程内存上限。
 
 「总结只读」令牌仅支持读取筛选后的资料和出处摘录。掌心助理端接入契约见 [API.md](API.md)。
+
+### 文字稿与事项
+
+打开「资料」内的图片、扫描 PDF 或文字附件，点「查看文字稿」。服务器在保存附件后提取文字，首个可读文字行作为建议主题。可查看和编辑识别稿、下载原稿 Word，或生成待办草稿。保存事项后可从事项详情打开对应的原文字稿。每个附件可生成一条事项，重试会返回已有事项。
+
+使用 `bash scripts/install-ocr.sh /opt/palm-work-ocr` 安装本机 PP-OCRv5 推理环境。设置 `PALM_WORK_OCR_PYTHON=/opt/palm-work-ocr/venv/bin/python` 与 `PALM_WORK_OCR_MODELS=/opt/palm-work-ocr/models` 后启用手写识别。模型在服务器上运行。省略这两个设置时使用原有 Tesseract 识图。识别准确度取决于字迹和拍摄质量，手写稿可在保存事项前核对。
+
+### 亲密号
+
+进入「我的 → 亲密号」，发起方生成有效期 24 小时的一次性邀请码。对方用自己的账号提交申请后，发起方核对账号并确认。绑定后双方能按日期只读查看彼此的待办、待汇报、归档记录和资料说明。原始附件、独立识别稿和导出入口只对原账号开放。任何一方均可解绑，解绑后共享接口立即拒绝新的读取。

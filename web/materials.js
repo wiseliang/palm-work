@@ -36,7 +36,7 @@ function nativeRequest(command,payload={}) {
   });
 }
 
-export function setupMaterials({api, notify, nowDate, openDialog, showTask, showLibrary, account}) {
+export function setupMaterials({api, notify, nowDate, openDialog, showTask, showTaskDraft, showLibrary, account}) {
   const $ = id => document.getElementById(id);
   const library = $('materials-workspace');
   const dialog = $('material-dialog');
@@ -747,6 +747,69 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     return section;
   }
 
+  const recognitionExts=new Set(['.jpg','.jpeg','.png','.webp','.gif','.pdf','.docx','.pptx','.txt','.csv']);
+  const recognitionDialog=$('recognition-dialog');
+  let recognitionTimer, recognitionRevision=0;
+  function clearRecognition() {
+    clearTimeout(recognitionTimer);
+    recognitionRevision++;
+    $('recognition-fields').hidden=true;
+    $('recognition-title').value='';
+    $('recognition-text').value='';
+    $('recognition-limit').textContent='';
+    $('recognition-document').removeAttribute('href');
+    $('recognition-task').onclick=null;
+  }
+  recognitionDialog.addEventListener('close',()=>{
+    if (!recognitionDialog.open) clearRecognition();
+  });
+
+  function openRecognition(id) {
+    clearRecognition();
+    const request=recognitionRevision;
+    const owner=account();
+    const status=$('recognition-status');
+    const route='materials/files/'+encodeURIComponent(id)+'/recognition';
+    status.textContent='正在读取文字稿…';
+    openDialog('#recognition-dialog');
+    const current=()=>request===recognitionRevision&&recognitionDialog.open&&owner===account();
+    async function getRecognition() {
+      try {
+        const result=await api(route);
+        if (!current()) return;
+        if (result.state==='processing') {
+          status.textContent='服务器正在识别。可稍后回到这个附件查看。';
+          recognitionTimer=setTimeout(getRecognition,2500);
+          return;
+        }
+        if (result.state==='waiting') {
+          status.textContent='原件暂时未能读取，服务器会自动重试。';
+          return;
+        }
+        if (result.state!=='ready') {
+          status.textContent='这份附件暂未识别到文字。手写稿可试着拍正、对焦，再上传清晰照片。';
+          return;
+        }
+        status.textContent=result.name;
+        $('recognition-title').value=result.title;
+        $('recognition-text').value=result.text;
+        $('recognition-limit').textContent='可编辑后生成事项草稿。扫描 PDF 每份最多识别前 60 页中的 6 个无文字页。';
+        $('recognition-document').href='api/'+route+'/document';
+        $('recognition-fields').hidden=false;
+        $('recognition-task').onclick=()=>{
+          const title=$('recognition-title').value.trim();
+          const notes=$('recognition-text').value;
+          if (!title) { $('recognition-title').focus(); return; }
+          recognitionDialog.close();
+          showTaskDraft({route,title,notes,date:result.occurred});
+        };
+      } catch(error) {
+        if (current()) status.textContent=error.message;
+      }
+    }
+    void getRecognition();
+  }
+
   function showDetails(item, task = null) {
     currentDetail = item;
     const owner = account();
@@ -790,6 +853,12 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         transcript.type='button';
         transcript.onclick=()=>showTranscript(file);
         actions.append(transcript);
+      }
+      if (recognitionExts.has(file.ext)) {
+        const recognize=node('button','查看文字稿','quiet outline');
+        recognize.type='button';
+        recognize.onclick=()=>{detailsDialog.close();openRecognition(file.id);};
+        actions.append(recognize);
       }
       actions.append(downloadLink(file, file.preview ? '下载' : '下载原件'));
       row.append(actions);
@@ -2002,6 +2071,11 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       showDetails(record);
     },
     async openTask(task) {
+      if (task.source==='ocr'&&task.external_id) {
+        $('detail-dialog').close();
+        openRecognition(task.external_id);
+        return;
+      }
       const {record} = await api('materials/task/' + task.id);
       if (!$('detail-dialog').open || $('detail-dialog').dataset.taskId !== task.id) return;
       $('detail-dialog').close();
@@ -2040,6 +2114,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       overview.replaceChildren();
       resetAnnual();
       clearReview();
+      clearRecognition();
       clearSpeech();
       currentDetail = null;
       $('material-detail-body').replaceChildren();

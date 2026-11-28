@@ -1,12 +1,16 @@
 import { execFile } from 'node:child_process';
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statfsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
 const extractor = fileURLToPath(new URL('./material_search_text.py',import.meta.url));
-const formats = "('.pdf','.docx','.pptx','.txt','.csv','.jpg','.jpeg','.png','.webp','.gif')";
+export const recognitionFormats = new Set(['.pdf','.docx','.pptx','.txt','.csv','.jpg','.jpeg','.png','.webp','.gif']);
+const formats = '('+[...recognitionFormats].map(ext=>"'"+ext+"'").join(',')+')';
+const indexVersion = 3;
+const ocrPython = process.env.PALM_WORK_OCR_MODELS && process.env.PALM_WORK_OCR_PYTHON || '/usr/bin/python3';
+
 export const textMatch = `EXISTS (
   SELECT 1 FROM material_files document JOIN material_text_sections part ON part.file_id=document.id
   WHERE document.record_id=material_records.id AND instr(lower(part.body),lower(?))>0)`;
@@ -37,9 +41,12 @@ export function installTextSearch(db,scratch,sourceFor) {
   if (!db.prepare('PRAGMA table_info(material_text_sections)').all().some(column=>column.name==='start_ms')) {
     db.exec('ALTER TABLE material_text_sections ADD COLUMN start_ms INTEGER');
   }
+  if (!db.prepare('PRAGMA table_info(material_text_sections)').all().some(column=>column.name==='display_body')) {
+    db.exec('ALTER TABLE material_text_sections ADD COLUMN display_body TEXT');
+  }
   const pending=db.prepare(`SELECT f.* FROM material_files f
     LEFT JOIN material_text_state state ON state.file_id=f.id
-    WHERE f.ext IN ${formats} AND (state.file_id IS NULL OR state.retry_at<=? OR (f.ext='.pdf' AND state.version<2))
+    WHERE f.ext IN ${formats} AND (state.file_id IS NULL OR state.retry_at<=? OR state.version<${indexVersion})
     ORDER BY f.rowid DESC LIMIT 1`);
   const match=db.prepare(`SELECT id,name,ext,section,origin,start_ms AS start,
       substr(body,max(1,at-35),length(?) + 75) AS excerpt FROM (
@@ -47,10 +54,12 @@ export function installTextSearch(db,scratch,sourceFor) {
       FROM material_files f JOIN material_text_sections part ON part.file_id=f.id WHERE f.record_id=?
     ) WHERE at>0 ORDER BY name,section LIMIT 3`);
   const state=db.prepare(`INSERT INTO material_text_state(file_id,retry_at,version)
-    SELECT id,?,2 FROM material_files WHERE id=?
+    SELECT id,?,${indexVersion} FROM material_files WHERE id=?
     ON CONFLICT(file_id) DO UPDATE SET retry_at=excluded.retry_at,version=excluded.version`);
   const removeOld=db.prepare('DELETE FROM material_text_sections WHERE file_id=?');
-  const insert=db.prepare('INSERT INTO material_text_sections(file_id,section,body,origin) VALUES(?,?,?,?)');
+  const insert=db.prepare('INSERT INTO material_text_sections(file_id,section,body,origin,display_body) VALUES(?,?,?,?,?)');
+  const sectionsFor=db.prepare('SELECT section,display_body AS text,origin FROM material_text_sections WHERE file_id=? AND display_body IS NOT NULL ORDER BY section');
+  const fileState=db.prepare('SELECT retry_at,version FROM material_text_state WHERE file_id=?');
   const exists=db.prepare('SELECT 1 FROM material_files WHERE id=?');
   const shutdown=new AbortController();
   let working=false;
@@ -66,14 +75,14 @@ export function installTextSearch(db,scratch,sourceFor) {
       dir=mkdtempSync(path.join(scratch,'text-search-'));
       const signal=AbortSignal.any([shutdown.signal,AbortSignal.timeout(file.ext==='.pdf'?100_000:45_000)]);
       const source=await sourceFor(file,dir,signal);
-      const {stdout}=await run('/usr/bin/python3',['-B',extractor,source,file.ext,dir],
-        {signal,encoding:'utf8',maxBuffer:800*1024});
+      const {stdout}=await run(ocrPython,['-B',extractor,source,file.ext,dir],
+        {signal,encoding:'utf8',maxBuffer:2*1024**2});
       if (shutdown.signal.aborted||!exists.get(file.id)) return;
       const sections=JSON.parse(stdout);
       db.exec('BEGIN IMMEDIATE');
       try {
         removeOld.run(file.id);
-        for (const [section,body,origin] of sections) insert.run(file.id,section,body,origin);
+        for (const [section,body,origin,display] of sections) insert.run(file.id,section,body,origin,display);
         state.run(null,file.id);
         db.exec('COMMIT');
       } catch(error) {
@@ -91,7 +100,29 @@ export function installTextSearch(db,scratch,sourceFor) {
     }
   }
   const timer=setInterval(()=>indexNext().catch(error=>console.error('附件正文索引失败',error.code)),2500).unref();
+  function recognition(file) {
+    const parts=sectionsFor.all(file.id);
+    const state=fileState.get(file.id);
+    if (state?.retry_at && state.retry_at>Date.now()) return {state:'waiting'};
+    if (!state || state.retry_at || state.version<indexVersion) return {state:'processing'};
+    if (!parts.length) return {state:'empty'};
+    const first=parts[0].text.split(/\r?\n/).find(line=>/[\p{L}\p{N}]/u.test(line));
+    const title=(first || file.name.replace(/\.[^.]+$/,'')).replace(/^\s*[#•]+\s*/,'').slice(0,64);
+    const heading=file.ext==='.pdf'?'第 %d 页':file.ext==='.pptx'?'第 %d 张幻灯片':null;
+    const text=parts.map(part=>heading ? heading.replace('%d',part.section)+'\n'+part.text : part.text).join('\n\n');
+    return {state:'ready',title,text};
+  }
+  async function document(content,signal) {
+    const dir=mkdtempSync(path.join(scratch,'text-search-'));
+    try {
+      const source=path.join(dir,'manuscript.json');
+      writeFileSync(source,JSON.stringify(content),{mode:0o600});
+      const {stdout}=await run('/usr/bin/python3',['-B',extractor,'--docx',source],{signal,maxBuffer:2*1024**2,encoding:'buffer'});
+      return stdout;
+    } finally { rmSync(dir,{recursive:true,force:true}); }
+  }
   return {
+    recognition, document,
     matches:(recordId,keyword)=>match.all(keyword,keyword,recordId),
     close:()=>{clearInterval(timer);shutdown.abort();}
   };

@@ -1,5 +1,7 @@
 """Extract bounded searchable text without retaining a copy of the original."""
 import json
+from functools import lru_cache
+import io
 import os
 from pathlib import Path
 import re
@@ -36,7 +38,41 @@ def paragraphs(root, namespace):
         yield "".join(text.text or "" for text in paragraph.iter(namespace + "t"))
 
 
+@lru_cache(maxsize=1)
+def handwriting_engine(directory):
+    from rapidocr import LangDet, ModelType, OCRVersion, RapidOCR
+
+    models = Path(directory)
+    detector = models / "ch_PP-OCRv5_det_mobile.onnx"
+    recognizer = models / "ch_PP-OCRv5_rec_mobile.onnx"
+    orientation = models / "ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx"
+    if not all(model.is_file() for model in (detector, recognizer, orientation)):
+        raise FileNotFoundError("Required OCR models are unavailable")
+    return RapidOCR(params={
+        "Global.max_side_len": OCR_EDGE,
+        "EngineConfig.onnxruntime.intra_op_num_threads": 1,
+        "EngineConfig.onnxruntime.inter_op_num_threads": 1,
+        "Det.ocr_version": OCRVersion.PPOCRV5,
+        "Det.lang_type": LangDet.MULTI,
+        "Det.model_type": ModelType.MOBILE,
+        "Det.model_path": str(detector),
+        "Cls.ocr_version": OCRVersion.PPOCRV5,
+        "Cls.model_type": ModelType.MOBILE,
+        "Cls.model_path": str(orientation),
+        "Rec.ocr_version": OCRVersion.PPOCRV5,
+        "Rec.model_type": ModelType.MOBILE,
+        "Rec.model_path": str(recognizer),
+    })
+
+
 def recognize(image):
+    if os.environ.get("PALM_WORK_OCR_MODELS"):
+        engine = handwriting_engine(os.environ["PALM_WORK_OCR_MODELS"])
+        with Image.open(image) as raster:
+            single_line = raster.width >= raster.height * 7
+        result = engine(str(image), use_det=not single_line, use_cls=not single_line)
+        return "\n".join(result.txts or ())
+
     with subprocess.Popen(
         ["/usr/bin/tesseract", str(image), "stdout", "-l", "chi_sim+eng", "--psm", "11"],
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
@@ -132,17 +168,34 @@ def searchable(source, extension, directory):
     result = []
     remaining = TEXT_LIMIT
     for section, text, origin in sections(source, extension, directory):
-        text = " ".join(text.split())
+        display = "\n".join(line.strip() for line in text.splitlines()).strip()[:remaining]
+        text = " ".join(display.split())
         if origin == "ocr":
             text = re.sub(r"(?<=" + HAN + r") (?=" + HAN + r")", "", text)
         text = text[:remaining]
         if text:
-            result.append([section, text, origin])
-            remaining -= len(text)
+            result.append([section, text, origin, display])
+            remaining -= len(display)
         if not remaining:
             break
     return result
 
 
-if __name__ == "__main__":
+def word_document(filename):
+    from docx import Document
+    from docx.shared import Pt
+
+    data = json.loads(Path(filename).read_text(encoding="utf-8"))
+    doc = Document()
+    doc.styles["Normal"].font.size = Pt(11)
+    doc.add_heading(data["title"], 0)
+    doc.add_paragraph(data["text"])
+    output = io.BytesIO()
+    doc.save(output)
+    sys.stdout.buffer.write(output.getvalue())
+
+
+if __name__ == "__main__" and sys.argv[1] == "--docx":
+    word_document(sys.argv[2])
+elif __name__ == "__main__":
     print(json.dumps(searchable(sys.argv[1], sys.argv[2], Path(sys.argv[3])), ensure_ascii=False))

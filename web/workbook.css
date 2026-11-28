@@ -297,3 +297,13 @@ dialog::backdrop { background: #172d24ad; }
 .work-mode { display: flex; margin-bottom: 12px; }
 #account-workspace > h1 { margin-bottom: 18px; }
 #account-workspace .dialog-section { padding: 16px 0 8px; }
+
+.partner-join { display: flex; align-items: end; gap: 8px; margin-top: 12px; }
+.partner-join label { flex: 1; min-width: 0; margin: 0; }
+#partner-code-panel { margin-top: 12px; }
+.partner-links { list-style: none; padding: 0; margin: 12px 0; }
+.partner-links > * { border-top: 1px solid var(--rule); padding: 12px 0; }
+.partner-links summary { cursor: pointer; overflow-wrap: anywhere; }
+.partner-links .detail-meta, .partner-links .detail-notes { margin: 6px 0; }
+#partner-work-status { margin-top: 12px; }
+#recognition-fields .button-row .primary { width: auto; }
