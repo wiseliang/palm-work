@@ -64,7 +64,14 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     limit('login-ip:'+req.ip,80);limit(key,8);
     const user=db.prepare('SELECT * FROM users WHERE username_key=?').get(name);
     if(!(await matches(req.body.password,user?.password_hash??dummy))||!user)fail(401,'账号或密码不正确');
-    attempts.delete(key);setSession(req,res,user.id);res.json({ok:true,mustChange:!!user.must_change,user:publicUser(user)});
+    const current=transaction(()=>{
+      const latest=db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
+      if(!latest||latest.password_hash!==user.password_hash)fail(401,'账号或密码不正确');
+      setSession(req,res,latest.id);
+      return latest;
+    });
+    attempts.delete(key);
+    res.json({ok:true,mustChange:!!current.must_change,user:publicUser(current)});
   });
   app.post('/api/register',async(req,res)=>{
     limit('register:'+req.ip,5,3600000);
@@ -74,7 +81,11 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     const display=req.body.displayName?.trim()||name;
     if(db.prepare('SELECT id FROM users WHERE username_key=?').get(nameKey))fail(409,'这个账号已被使用，请换一个');
     const id=randomUUID(),code=newRecovery(),saved=await passwordHash(req.body.password);
-    transaction(()=>{db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?,?,?)').run(id,name,nameKey,display,saved,0,hash(code),new Date().toISOString());setSession(req,res,id);});
+    transaction(()=>{
+      if(db.prepare('SELECT id FROM users WHERE username_key=?').get(nameKey))fail(409,'这个账号已被使用，请换一个');
+      db.prepare('INSERT INTO users VALUES(?,?,?,?,?,?,?,?)').run(id,name,nameKey,display,saved,0,hash(code),new Date().toISOString());
+      setSession(req,res,id);
+    });
     res.status(201).json({ok:true,mustChange:false,user:{id,username:name,displayName:display},recoveryCode:code});
   });
   app.post('/api/recover',async(req,res)=>{
@@ -84,7 +95,13 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     const code=req.body.recoveryCode;
     if(typeof code!=='string'||code.length>200||!user?.recovery_hash||!timingSafeEqual(Buffer.from(user.recovery_hash,'hex'),Buffer.from(hash(code.trim()),'hex')))fail(400,'账号或恢复码不正确');
     const nextCode=newRecovery(),saved=await passwordHash(req.body.password);
-    transaction(()=>{db.prepare('UPDATE users SET password_hash=?,must_change=0,recovery_hash=? WHERE id=?').run(saved,hash(nextCode),user.id);revoke(user.id);setSession(req,res,user.id);});
+    transaction(()=>{
+      const changed=db.prepare('UPDATE users SET password_hash=?,must_change=0,recovery_hash=? WHERE id=? AND recovery_hash=?')
+        .run(saved,hash(nextCode),user.id,user.recovery_hash);
+      if(changed.changes!==1)fail(400,'账号或恢复码不正确');
+      revoke(user.id);
+      setSession(req,res,user.id);
+    });
     if(user.id==='legacy-owner')rmSync(path.join(dataDir,'initial-password.txt'),{force:true});
     res.json({ok:true,mustChange:false,user:publicUser(user),recoveryCode:nextCode});
   });
@@ -93,9 +110,17 @@ export function installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,bas
     if(!(await matches(req.body.current,req.user.password_hash)))fail(403,'原密码不正确');validPassword(req.body.password);
     if(req.body.password===req.body.current)fail(400,'新密码不能与原密码相同');
     const saved=await passwordHash(req.body.password),code=newRecovery();
-    transaction(()=>{db.prepare('UPDATE users SET password_hash=?,must_change=0,recovery_hash=? WHERE id=?').run(saved,hash(code),req.user.id);revoke(req.user.id);setSession(req,res,req.user.id);});
-    if(req.user.id==='legacy-owner')rmSync(path.join(dataDir,'initial-password.txt'),{force:true});
-    res.json({ok:true,recoveryCode:code,user:publicUser(req.user)});
+    const current=transaction(()=>{
+      const latest=session(req);
+      if(!latest||latest.id!==req.user.id)fail(401,'请先登录');
+      if(latest.password_hash!==req.user.password_hash)fail(403,'原密码不正确');
+      db.prepare('UPDATE users SET password_hash=?,must_change=0,recovery_hash=? WHERE id=?').run(saved,hash(code),latest.id);
+      revoke(latest.id);
+      setSession(req,res,latest.id);
+      return latest;
+    });
+    if(current.id==='legacy-owner')rmSync(path.join(dataDir,'initial-password.txt'),{force:true});
+    res.json({ok:true,recoveryCode:code,user:publicUser(current)});
   });
   app.get('/api/integration',auth,(req,res)=>res.json({tokens:db.prepare('SELECT scope,created,oauth_client AS client FROM integrations WHERE user_id=? ORDER BY created').all(req.user.id)}));
   app.post('/api/integration',auth,(req,res)=>{

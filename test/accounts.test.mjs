@@ -81,6 +81,47 @@ test('多账号注册、隔离、恢复与授权撤销',async t=>{
   }finally{await instance.close();rmSync(dir,{recursive:true,force:true});}
 });
 
+test('并发账号操作保留冲突响应及凭据撤销规则',async()=>{
+  const dir=mkdtempSync(path.join(tmpdir(),'pw-account-races-'));
+  const instance=await start(dir);
+  const device=()=>client(instance.base);
+  const username='concurrent_user';
+  const initial='Concurrent-pass-1';
+  const passwordBody=password=>({username,password,passwordConfirm:password});
+  const statuses=responses=>responses.map(response=>response.status).sort((a,b)=>a-b);
+  try {
+    const registrations=await Promise.all([device(),device()].map(c=>c.request('register',passwordBody(initial))));
+    assert.deepEqual(statuses(registrations),[201,409]);
+    const originalRecovery=registrations.find(response=>response.status===201).data.recoveryCode;
+
+    const recoveredPassword='Concurrent-pass-2';
+    const recovering=[device(),device()];
+    const oldLogin=device();
+    const [first,second,login]=await Promise.all([
+      ...recovering.map(c=>c.request('recover',{...passwordBody(recoveredPassword),recoveryCode:originalRecovery})),
+      oldLogin.request('login',{username,password:initial})
+    ]);
+    assert.deepEqual(statuses([first,second]),[200,400]);
+    assert.ok([200,401].includes(login.status));
+    assert.equal((await oldLogin.request('session')).data.authenticated,false);
+    const recoveryWinner=recovering[first.status===200?0:1];
+
+    const changing=device();
+    assert.equal((await changing.request('login',{username,password:recoveredPassword})).status,200);
+    const newPasswords=['Concurrent-pass-3','Concurrent-pass-4'];
+    const changes=await Promise.all([recoveryWinner,changing].map((c,index)=>c.request('password',{
+      current:recoveredPassword,password:newPasswords[index]
+    })));
+    assert.deepEqual(statuses(changes),[200,401]);
+    const accepted=changes.findIndex(response=>response.status===200);
+    assert.equal((await device().request('login',{username,password:newPasswords[accepted]})).status,200);
+    assert.equal((await device().request('login',{username,password:newPasswords[1-accepted]})).status,401);
+  }finally{
+    await instance.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
+
 test('v1真实结构迁移保留原密码、会话、令牌、事项及历史，重复启动不重复迁移',async()=>{
   const dir=mkdtempSync(path.join(tmpdir(),'pw-migrate-')),db=new DatabaseSync(path.join(dir,'work.db'));
   const saved='salt:'+scryptSync('Existing-owner-12345','salt',64).toString('hex'),snapshot={id:'old-task',title:'原来的工作',needs_report:false};
