@@ -82,7 +82,7 @@ public final class MainActivity extends Activity {
     private boolean resumed;
     private String noticePermissionOwner;
     private String pendingDownload, pendingCookie, pendingAgent;
-    private boolean saving;
+    private boolean saving, useOnlineAssets;
     private final ExecutorService downloads = Executors.newSingleThreadExecutor();
 
     private int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density + 0.5f); }
@@ -103,6 +103,7 @@ public final class MainActivity extends Activity {
     // Serve only the packaged interface at its HTTPS origin. API requests and
     // attachments still use the normal authenticated network connection.
     private WebResourceResponse bundledPage(WebResourceRequest request) {
+        if (useOnlineAssets) return null;
         Uri uri = request.getUrl();
         if (!"GET".equals(request.getMethod()) || !isInternal(uri)) return null;
         String encodedPath = uri.getEncodedPath();
@@ -127,6 +128,7 @@ public final class MainActivity extends Activity {
                 break;
             case "app.js":
             case "materials.js":
+            case "materials-native.js":
                 type = "text/javascript";
                 break;
             case "manifest.webmanifest":
@@ -345,11 +347,13 @@ public final class MainActivity extends Activity {
         if (web == null) { external(HOME); return; }
         PopupMenu menu = new PopupMenu(this, anchor);
         menu.getMenu().add(0, 1, 0, "刷新页面");
-        menu.getMenu().add(0, 2, 1, "回到首页");
-        menu.getMenu().add(0, 3, 2, "在浏览器中打开");
-        menu.getMenu().add(0, 4, 3, "关于与使用说明");
+        menu.getMenu().add(0, 5, 1, "在线加载最新版");
+        menu.getMenu().add(0, 2, 2, "回到首页");
+        menu.getMenu().add(0, 3, 3, "在浏览器中打开");
+        menu.getMenu().add(0, 4, 4, "关于与使用说明");
         menu.setOnMenuItemClickListener(item -> {
             if (item.getItemId() == 1) web.reload();
+            if (item.getItemId() == 5) { useOnlineAssets = true; web.clearCache(true); web.loadUrl(HOME); }
             if (item.getItemId() == 2) web.loadUrl(HOME);
             if (item.getItemId() == 3) external(isInternal(Uri.parse(web.getUrl() == null ? HOME : web.getUrl())) ? web.getUrl() : HOME);
             if (item.getItemId() == 4) new AlertDialog.Builder(this).setTitle("掌心工作簿 " + versionName())

@@ -19,7 +19,8 @@ export function createApp({dataDir=path.join(root,'data'),initialPassword,secure
   const app=express();app.disable('x-powered-by');
   app.set('trust proxy','loopback');
   app.use((req,res,next)=>{
-    res.set({'Cache-Control':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});
+    const staticAsset=(req.method==='GET'||req.method==='HEAD')&&!/^\/api\//i.test(req.path)&&/\.(?:css|js|svg|png|webp|webmanifest)$/i.test(req.path);
+    res.set({'Cache-Control':staticAsset?'no-cache':'no-store','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer','X-Frame-Options':'DENY','Content-Security-Policy':"default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'"});
     if(/^\/api\//i.test(req.path)&&!['GET','HEAD'].includes(req.method)){
       if (oauthPost(req)) {
         if (!req.is('application/x-www-form-urlencoded')) return res.status(415).json({error:'invalid_request'});
@@ -69,7 +70,7 @@ export function createApp({dataDir=path.join(root,'data'),initialPassword,secure
     const bytes=await workbook.xlsx.writeBuffer();res.attachment(`工作记录_${req.query.from}_${req.query.to}.xlsx`);res.type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet').send(Buffer.from(bytes));
   });
   app.use('/api',(_req,res)=>res.status(404).json({error:'接口不存在'}));
-  app.use(express.static(webDir,{etag:false,maxAge:0}));
+  app.use(express.static(webDir,{etag:true,maxAge:0,cacheControl:false}));
   app.use((err,_req,res,_next)=>{if(res.headersSent)return;const status=err.status??500;res.status(status).json({error:status>=500&&!err.publicMessage?'服务器处理失败，请稍后重试':err.type==='entity.parse.failed'?'JSON格式无效':err.message});if(status>=500)console.error(err.stack);});
   return {app,store,close:()=>{closeMaterials();store.close();}};
 }

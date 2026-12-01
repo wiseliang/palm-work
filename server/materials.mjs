@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { createWriteStream, mkdirSync, mkdtempSync, renameSync, rmSync, linkSync, statfsSync, statSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createWriteStream, mkdirSync, mkdtempSync, renameSync, rmSync, linkSync, statfsSync, statSync, readdirSync, readFileSync } from 'node:fs';
+import { readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { execFile, spawn } from 'node:child_process';
@@ -200,22 +201,26 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     thumbnailQueue.shift()().finally(()=>{activeThumbnails--;nextThumbnail();});
   }
 
-  function cacheThumbnail(id, bytes) {
-    const entries = readdirSync(previewRoot, {withFileTypes: true})
-      .filter(entry => entry.isFile() && /^[0-9a-f-]{36}\.jpg$/.test(entry.name))
-      .map(entry => {
-        const filename = path.join(previewRoot, entry.name);
-        const {size, mtimeMs} = statSync(filename);
-        return {filename, size, mtimeMs};
-      })
-      .sort((left, right) => left.mtimeMs - right.mtimeMs);
+  async function cacheThumbnail(id, bytes) {
+    const dirEntries = await readdir(previewRoot, {withFileTypes: true});
+    const entries = (await Promise.all(
+      dirEntries
+        .filter(entry => entry.isFile() && /^[0-9a-f-]{36}\.jpg$/.test(entry.name))
+        .map(async entry => {
+          const filename = path.join(previewRoot, entry.name);
+          try {
+            const {size, mtimeMs} = await stat(filename);
+            return {filename, size, mtimeMs};
+          } catch { return null; }
+        })
+    )).filter(Boolean).sort((left, right) => left.mtimeMs - right.mtimeMs);
     let used = entries.reduce((sum, file) => sum + file.size, 0);
     for (const file of entries) {
       if (used + bytes.length <= 24 * MiB && file.mtimeMs >= Date.now() - previewTtl) break;
-      rmSync(file.filename, {force: true});
+      await rm(file.filename, {force: true});
       used -= file.size;
     }
-    writeFileSync(path.join(previewRoot, id + '.jpg'), bytes, {mode: 0o600});
+    await writeFile(path.join(previewRoot, id + '.jpg'), bytes, {mode: 0o600});
   }
 
   async function materialSource(file, dir, signal) {
@@ -244,7 +249,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
         const bytes = await runFile(command,args,{encoding:'buffer',maxBuffer:thumbnailLimit,signal})
           .then(({stdout})=>stdout,()=>fail(422,'无法生成此附件的缩略图'));
         if (!bytes.length) fail(422,'此附件没有可预览的封面');
-        if (db.prepare('SELECT 1 FROM material_files WHERE id=?').get(file.id)) cacheThumbnail(file.id, bytes);
+        if (db.prepare('SELECT 1 FROM material_files WHERE id=?').get(file.id)) await cacheThumbnail(file.id, bytes);
         return bytes;
       } finally {
         safeRemove(dir);

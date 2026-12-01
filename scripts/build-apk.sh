@@ -19,7 +19,7 @@ ARTIFACTS="$(mktemp -d "$BUILD_DIR/build-XXXXXX")"
 trap 'rm -rf "$ARTIFACTS"' EXIT
 BUILD_DIR="$ARTIFACTS"
 mkdir -p "$BUILD_DIR/classes" "$BUILD_DIR/dex" "$BUILD_DIR/assets/workbook"
-for name in index.html style.css accounts.css materials.css workbook.css app.js materials.js manifest.webmanifest icon.svg; do
+for name in index.html style.css accounts.css materials.css workbook.css app.js materials.js materials-native.js manifest.webmanifest icon.svg; do
   cp "$PROJECT_DIR/web/$name" "$BUILD_DIR/assets/workbook/$name"
 done
 chmod 700 "$SIGNING_DIR"

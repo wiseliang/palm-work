@@ -1,10 +1,10 @@
 /* The cover and form use the two surfaces of an open work notebook. */
 .login-view {
-  --account-ink: #203249;
-  --account-blue: #255fad;
-  --account-cover: #17385d;
-  --account-rule: #d5dfec;
-  --account-paper: #fff;
+  --account-ink: var(--ink, #192520);
+  --account-blue: var(--accent, #215747);
+  --account-cover: #eaf1e8;
+  --account-rule: var(--rule, #dce4da);
+  --account-paper: var(--surface, #fff);
   display: grid;
   grid-template-columns: minmax(210px, 0.8fr) minmax(0, 1.35fr);
   width: calc(100% - 48px);
@@ -54,11 +54,11 @@
 .auth-sheet .auth-back { width: fit-content; }
 .auth-sheet #recover-form > p:last-child { margin: 2px 0 0; }
 
-#recovery-dialog .recovery-account { color: #41536c; font-size: 14px; }
-#recovery-dialog #saved-recovery-code { background: #f2f5f9; letter-spacing: 0; }
+#recovery-dialog .recovery-account { color: var(--ink-muted, #52635a); font-size: 14px; }
+#recovery-dialog #saved-recovery-code { background: #f4f7f2; letter-spacing: 0; }
 .recovery-actions { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
-.recovery-actions .quiet { white-space: nowrap; color: #255fad; }
-.recovery-note { font-size: 13px; color: #61728a; margin: 14px 0 0; }
+.recovery-actions .quiet { white-space: nowrap; color: var(--accent, #215747); }
+.recovery-note { font-size: 13px; color: var(--ink-muted, #52635a); margin: 14px 0 0; }
 #copy-status:empty { display: none; }
 
 @media (max-width: 640px) {

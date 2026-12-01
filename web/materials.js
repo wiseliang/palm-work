@@ -1,42 +1,7 @@
-let nativeUploadPort;
-const androidVersion = navigator.userAgent.match(/PalmWork\/(\d+)\.(\d+)\.(\d+)/);
-const supportsFolderUpload = Boolean(androidVersion && (+androidVersion[1]>1 || (+androidVersion[1]===1 && +androidVersion[2]>=13)));
-const requiresAndroidUpload = Boolean(androidVersion &&
-  (+androidVersion[1]>1 || (+androidVersion[1]===1 && (+androidVersion[2]>7 ||
-    (+androidVersion[2]===7 && +androidVersion[3]>=2)))));
-let nativeSerial = 0;
-const nativeResponses = new Map();
-window.addEventListener('message',event=>{
-  if (!/PalmWork\//.test(navigator.userAgent)||event.data!=='palm-work-native-upload-v1'||!event.ports.length||
-      (event.origin&&event.origin!=='null'&&event.origin!==location.origin)) return;
-  nativeUploadPort?.close();
-  nativeUploadPort=event.ports[0];
-  nativeUploadPort.onmessage=reply=>{
-    try {
-      const value=JSON.parse(reply.data);
-      nativeResponses.get(value.serial)?.(value);
-    } catch {}
-  };
-  nativeUploadPort.postMessage('ready');
-  window.dispatchEvent(new Event('palm-work-native-ready'));
-});
-
-export function nativeRequest(command,payload={}) {
-  return new Promise((resolve,reject)=>{
-    if (!nativeUploadPort) return resolve(null);
-    const serial=++nativeSerial;
-    let timeout;
-    const complete = callback => value => {
-      clearTimeout(timeout);
-      nativeResponses.delete(serial);
-      callback(value);
-    };
-    nativeResponses.set(serial,complete(resolve));
-    timeout=setTimeout(()=>complete(reject)(Error('暂时无法读取 Android 上传状态，请返回后查看进度。')),3500);
-    try {nativeUploadPort.postMessage(JSON.stringify({serial,command,...payload}));}
-    catch (error) {complete(reject)(error);}
-  });
-}
+import {
+  nativeUploadPort, androidVersion, supportsFolderUpload, requiresAndroidUpload, nativeRequest, fileURL, isImage, option, fileSizeLabel, capacityLabel
+} from './materials-native.js';
+export { nativeRequest };
 
 export function setupMaterials({api, notify, nowDate, openDialog, showTask, showTaskDraft, showLibrary, account}) {
   const $ = id => document.getElementById(id);
@@ -64,21 +29,6 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   const annualDialog = $('annual-dialog');
   let record, currentDetail, loadedQuery, annualPoll, annualRevision = 0;
   let page = 1, revision = 0, editorRevision = 0, viewingOverview = false;
-
-  const fileURL = (id, preview = '') =>
-    'api/materials/files/' + encodeURIComponent(id) + preview;
-  const isImage = file => /\.(jpe?g|png|webp|gif)$/i.test(file.name);
-  const option = (label, value) => new Option(label, value);
-  const fileSizeLabel = file => file.size === 0 ? '0 KB' : file.size < 1_000_000
-    ? Math.max(1, Math.round(file.size / 1000)) + ' KB'
-    : (file.size / 1_000_000).toFixed(1) + ' MB';
-
-  function capacityLabel(result) {
-    if (typeof result.organizationUsagePercent !== 'number') return '飞书组织使用比例待管理员同步。';
-    const rate = new Intl.NumberFormat('zh-CN',{style:'percent',maximumFractionDigits:1}).format(result.organizationUsagePercent/100);
-    const when = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',dateStyle:'short'}).format(new Date(result.organizationCapacityAsOf));
-    return '飞书组织容量已使用 '+rate+'（'+when+' 更新）。';
-  }
 
   let currentView = null;
   const savedViews = new Map();
@@ -1263,7 +1213,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   function renderOverview(data) {
     const stats=node('dl','','overview-stats');
     for (const [label,value,filter] of [['资料',data.totals.records,''],['项目',data.totals.projects,null],
-      ['照片',data.files.photos,'photos'],['视频',data.files.video??0,'video'],['音频',data.files.audio,'audio'],['文档',data.files.documents,'documents'],['待整理',data.totals.pending,'pending']]) {
+      ['照片',data.files.photos,'photos'],['视频',data.files.video??0,'video'],['音频',data.files.audio,'audio'],['文档',data.files.documents,'documents']]) {
       const cell = node('div');
       const count = node('dd');
       if (filter !== null) {
@@ -1272,11 +1222,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         entry.disabled = !value;
         entry.setAttribute('aria-label',label+'，'+value+'，查看明细');
         entry.onclick = () => {
-          $('material-type').value = filter==='pending'?'':filter;
-          if (filter==='pending') {
-            projectFilter.value = '';
-            $('material-pending').checked = true;
-          }
+          $('material-type').value = filter;
           viewOverview(false);
         };
         count.append(entry);
@@ -1291,6 +1237,21 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       cell.append(node('dt',label),count);
       stats.append(cell);
     }
+    const pendingCount = data.totals.pending ?? 0;
+    const pendingBar = node('button', '', 'overview-pending-bar' + (pendingCount ? '' : ' is-clear'));
+    pendingBar.type = 'button';
+    pendingBar.disabled = !pendingCount;
+    pendingBar.setAttribute('aria-label', '待整理，' + pendingCount + '，查看明细');
+    pendingBar.append(
+      node('span', pendingCount ? '待整理资料（尚未归入项目）' : '所有资料均已归入项目'),
+      node('strong', pendingCount ? pendingCount + ' 条 · 去整理 ›' : '0 条')
+    );
+    pendingBar.onclick = () => {
+      $('material-type').value = '';
+      projectFilter.value = '';
+      $('material-pending').checked = true;
+      viewOverview(false);
+    };
     const summary=node('div',data.files.feishu+' 份飞书托管附件 · '+(data.files.total-data.files.feishu)+' 份本地附件'+(data.linkedFiles?' · 飞书关联清单 '+data.linkedFiles+' 份':''),'overview-origin');
     const panels=node('div','','overview-panels');
     const months=node('section','','overview-panel');
@@ -1330,7 +1291,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     }
     if(!data.projects.length)projects.append(node('p','暂无资料','muted'));
     panels.append(months,projects);
-    overview.replaceChildren(stats,summary,panels);
+    overview.replaceChildren(stats,pendingBar,summary,panels);
     if(data.photos.length) {
       const gallery=node('section','','overview-panel');
       gallery.append(node('h2','最近照片'),photoGallery(data.photos));

@@ -294,7 +294,13 @@ dialog::backdrop { background: #172d24ad; }
   .task-row { align-items:center; }
 }
 
-.work-mode { display: flex; margin-bottom: 12px; }
+.account-avatar { background: var(--accent-light); color: var(--accent-deep); }
+.quick-add-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--rule); background: #fafcf8; }
+.quick-add-form input { min-height: 40px; padding: 7px 11px; font-size: 14px; }
+.quick-add-form button { min-height: 40px; padding: 6px 14px; font-size: 13px; white-space: nowrap; }
+.quick-dates { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin: -8px 0 14px; }
+.quick-dates button { min-height: 32px; padding: 3px 10px; font-size: 12px; border: 1px solid var(--rule); border-radius: 999px; background: #f4f7f2; color: var(--accent); }
+.quick-dates button:hover { background: var(--accent-light); }
 #account-workspace > h1 { margin-bottom: 18px; }
 #account-workspace .dialog-section { padding: 16px 0 8px; }
 

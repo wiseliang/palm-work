@@ -59,8 +59,7 @@
       </div>
       <div class="work-board" id="work-board" data-archive="false" data-perspective="mine">
       <div id="my-work-column">
-      <section class="day-heading" data-enter><div><h1 id="day-title" tabindex="-1">今天的工作</h1><p id="list-caption" class="muted" hidden></p></div><div class="heading-actions"><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div></section>
-      <div class="work-mode"><button id="archive-export-button" class="quiet outline" type="button" hidden>导出本期归档</button><button id="archive-button" class="quiet outline" type="button">查看归档</button></div>
+      <section class="day-heading" data-enter><div><h1 id="day-title" tabindex="-1">今天的工作</h1><p id="list-caption" class="muted" hidden></p></div><div class="heading-actions"><button id="archive-export-button" class="quiet outline" type="button" hidden>导出本期归档</button><button id="archive-button" class="quiet outline" type="button">查看归档</button><button id="new-task" class="primary">＋ 新增事项</button><button id="back-today" class="quiet" hidden>返回今日清单</button></div></section>
       <section id="date-controls" class="date-controls" aria-label="查看日期">
         <div class="date-identity">
           <strong class="day-number" id="day-number" aria-hidden="true"></strong>
@@ -104,6 +103,10 @@
             <div id="tabs" class="tabs" role="tablist" aria-label="工作模块"><button id="todo-tab" role="tab" aria-selected="true" data-kind="todo">待办 <span id="todo-count">0</span></button><button id="report-tab" role="tab" aria-selected="false" data-kind="report">待汇报 <span id="report-count">0</span></button></div>
             <button id="refresh-button" class="quiet">刷新</button>
           </div>
+          <form id="quick-add-form" class="quick-add-form" aria-label="快速新增待办">
+            <input id="quick-add-title" type="text" maxlength="200" placeholder="快速记一条待办，回车保存…" autocomplete="off" aria-label="快速新增待办标题">
+            <button class="quiet outline" type="submit">添加</button>
+          </form>
           <p id="load-error" class="error" role="alert" hidden></p>
           <section id="task-list" aria-live="polite" aria-label="工作清单"></section>
           <p id="sync-caption" class="sync-caption" role="status"></p>
@@ -482,6 +485,7 @@
   <dialog id="task-dialog"><form id="task-form"><div class="dialog-heading"><h2 id="task-form-title">新增事项</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
     <label>事项名称<input id="task-title" maxlength="200" required placeholder="写下需要做的一件事" autocomplete="off"></label>
     <div class="form-row"><label>模块<select id="task-kind"><option value="todo">待办</option><option value="report">待汇报</option></select></label><label>计划日期<input id="task-date" type="date" required></label></div>
+    <div class="quick-dates" role="group" aria-label="快捷计划日期"><button type="button" data-quick-date="today">今天</button><button type="button" data-quick-date="tomorrow">明天</button><button type="button" data-quick-date="next-monday">下周一</button></div>
     <div class="form-row"><label>优先级<select id="task-priority"><option value="normal">普通</option><option value="high">重要</option></select></label><label>汇报对象<input id="task-report-to" maxlength="200" placeholder="选填"></label></div>
     <label id="report-check" class="check-label"><input id="task-needs-report" type="checkbox">完成后转入待汇报</label>
     <label>备注<textarea id="task-notes" rows="4" maxlength="10000" placeholder="进展、补充说明或汇报要点"></textarea></label>

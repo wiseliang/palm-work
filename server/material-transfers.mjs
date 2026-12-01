@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, mkdirSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from 'node:fs';
+import { createReadStream, mkdirSync, readdirSync, rmSync, statfsSync, statSync } from 'node:fs';
+import { appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fail } from './store.mjs';
 
@@ -171,7 +172,7 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
         chunks.push(chunk);
       }
       if (length !== bytes) fail(400,'分段传输不完整');
-      writeFileSync(filename(transfer.id),Buffer.concat(chunks,length),{flag:'a',mode:0o600});
+      await appendFile(filename(transfer.id),Buffer.concat(chunks,length),{mode:0o600});
       db.prepare('UPDATE material_transfers SET updated_at=? WHERE id=?').run(Date.now(),transfer.id);
       res.json({transfer:details(lookup.get(transfer.id))});
     } finally {

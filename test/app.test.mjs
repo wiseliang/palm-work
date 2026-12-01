@@ -74,6 +74,19 @@ test('完整业务、认证、联动权限与真实Excel导出',async t=>{
       assert.ok(rows.getColumn('A').values.some(v=>typeof v==='string'&&v.startsWith('=HYPERLINK')));
       assert.equal((await request('export?from=2026-11-18&to=2026-11-17')).status,400);
     });
+    await t.test('搜索不区分英文大小写，静态资源支持ETag缓存而API保持no-store',async()=>{
+      await request('v1/tasks',{method:'POST',body:{title:'整理PDF归档材料',planned_date:'2026-11-18'}});
+      const found=await request('v1/tasks?q=pdf');
+      assert.ok(found.data.tasks.some(x=>x.title==='整理PDF归档材料'));
+      const health=await fetch(base+'/api/health');
+      assert.equal(health.headers.get('cache-control'),'no-store');
+      const asset=await fetch(base+'/workbook.css');
+      assert.equal(asset.status,200);
+      assert.equal(asset.headers.get('cache-control'),'no-cache');
+      const etag=asset.headers.get('etag');assert.ok(etag);
+      const revalidated=await fetch(base+'/workbook.css',{headers:{'If-None-Match':etag,'Cache-Control':'max-age=0'}});
+      assert.equal(revalidated.status,304);
+    });
     await t.test('拒绝跨站修改，撤销令牌与退出登录生效',async()=>{
       assert.equal((await request('v1/tasks',{method:'POST',body:{title:'跨站'},headers:{Origin:'https://evil.example'}})).status,403);
       await request('integration/revoke',{method:'POST',body:{}});

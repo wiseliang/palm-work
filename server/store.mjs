@@ -126,7 +126,7 @@ export function openStore(dir) {
     if(query.to){sql+=` AND ${column}<=?`;args.push(date(query.to));}
     if(query.from&&query.to&&query.from>query.to)fail(400,'开始日期不能晚于结束日期');
     if(query.kind){if(!['todo','report'].includes(query.kind))fail(400,'模块无效');sql+=' AND kind=?';args.push(query.kind);}
-    if(query.q){if(typeof query.q!=='string'||query.q.length>200)fail(400,'搜索内容过长');sql+=' AND (instr(title,?)>0 OR instr(notes,?)>0 OR instr(report_to,?)>0)';args.push(query.q,query.q,query.q);}
+    if(query.q){if(typeof query.q!=='string'||query.q.length>200)fail(400,'搜索内容过长');sql+=' AND (instr(lower(title),lower(?))>0 OR instr(lower(notes),lower(?))>0 OR instr(lower(report_to),lower(?))>0)';args.push(query.q,query.q,query.q);}
     if(basis==='archived')sql+=' ORDER BY archived_at DESC,created_at DESC';
     else sql+=" ORDER BY planned_date ASC,CASE priority WHEN 'high' THEN 0 ELSE 1 END,created_at DESC";
     return db.prepare(sql).all(...args).map(present);

@@ -18,6 +18,7 @@
 .material-record-body { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .material-record strong { font-size: 15px; font-weight: 670; }
 .material-cover, .material-type { width: 49px; height: 46px; flex: none; border-radius: 9px; object-fit: cover; }
+.material-cover { background: #edf2ee; border: 1px solid #dce4da; }
 .material-type { display: grid; place-items: center; background: #edf2ee; color: #36574a; overflow: hidden; font-size: 11px; font-weight: 720; }
 .type-pdf { background: #f6e9e4; color: #92422f; }
 .type-xlsx, .type-xls, .type-csv { background: #e4eee3; color: #245849; }
@@ -111,7 +112,15 @@ audio.material-original { width:100%; }
 .upload-activity p { margin:0 0 5px; font-size:14px; overflow-wrap:anywhere; }
 .upload-activity progress { display:block; width:100%; height:8px; accent-color:var(--accent); margin:5px 0 8px; }
 .attachment-group-label { list-style:none; padding:9px 5px 3px; font-size:13px; font-weight:700; color:var(--ink-muted); }
-.overview-stats { grid-template-columns:repeat(auto-fit,minmax(84px,1fr)); }
+.overview-pending-bar {
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  width:100%; margin-top:9px; padding:9px 12px; border-radius:9px;
+  border:1px solid #e6d8be; background:#fff7eb; color:var(--amber-ink); font-size:13px; text-align:left;
+}
+.overview-pending-bar:not(:disabled):hover { background:#ffefd4; }
+.overview-pending-bar.is-clear { border-color:var(--rule); background:#f4f7f2; color:var(--ink-muted); }
+.overview-pending-bar:disabled { opacity:1; cursor:default; }
+.overview-pending-bar strong { font-variant-numeric:tabular-nums; }
 
 .material-picked-summary {
   margin:0 0 8px; padding:8px 10px; border-radius:8px; background:#e6f0e8; color:var(--accent);
@@ -149,8 +158,9 @@ audio.material-original { width:100%; }
 .material-drive-entry p { margin: 8px 0; }
 .material-drive-entry label { margin-bottom: 0; }
 
-.material-review-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:0 0 10px; }
+.material-review-heading { display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; padding:13px 17px 10px; border-bottom:1px solid var(--rule); }
 .material-review-heading h2 { margin:0; font-size:1rem; overflow-wrap:anywhere; }
+@media (max-width:680px) { .material-review-heading { padding:11px 12px 9px; } }
 #material-review-text { width:100%; min-height:12rem; resize:vertical; }
 
 .material-text-match { display:block; overflow:hidden; color:var(--accent); font-size:.8rem; white-space:nowrap; text-overflow:ellipsis; }
