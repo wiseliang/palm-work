@@ -121,11 +121,14 @@ def write_package(directory, year, records, fetch=None, light=False):
                 doc.add_paragraph(f'图 {number:03d}  {title}', style='Caption')
             for index, file in enumerate(files, 1):
                 old_name = plain(file['name'])
-                destination = f"{folder}/{index:02d}-{filename(Path(old_name).stem)}{file['ext']}"
+                original_folder = file.get('folder', '')
+                path_label = plain(original_folder) + '/' + old_name if original_folder else old_name
+                subfolders = ''.join(filename(part) + '/' for part in original_folder.split('/') if part)
+                destination = f"{folder}/{subfolders}{index:02d}-{filename(Path(old_name).stem)}{file['ext']}"
                 source = directory / 'files' / file['id']
                 featured = file['id'] == record['representative']
                 if light:
-                    appendix.append([number, title, old_name, file['size'], '是' if featured else '', work_link or '',
+                    appendix.append([number, title, path_label, file['size'], '是' if featured else '', work_link or '',
                                      '从工作簿资料页打开'])
                     if work_link:
                         cell = appendix.cell(appendix.max_row, 6)
@@ -136,7 +139,7 @@ def write_package(directory, year, records, fetch=None, light=False):
                 if remote and not fetch(file['id']):
                     continue
                 bundle.write(source, destination)
-                appendix.append([number, title, old_name, file['size'], '是' if featured else '', destination])
+                appendix.append([number, title, path_label, file['size'], '是' if featured else '', destination])
                 link = appendix.cell(appendix.max_row, 6)
                 link.hyperlink = destination
                 link.style = 'Hyperlink'

@@ -41,23 +41,39 @@ import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Set;
+import java.util.Arrays;
+import java.util.HashSet;
+import java.util.ArrayList;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import org.json.JSONObject;
+import org.json.JSONArray;
+import android.provider.DocumentsContract;
 
 /** Private website client with an origin-pinned attachment transfer channel. */
 public final class MainActivity extends Activity {
     private static final String WORKBOOK_PATH = "/palm-work/";
     private static final String HOME = "https://wiseliang.cloud" + WORKBOOK_PATH;
+    private static final String FEISHU_PACKAGE = "com.ss.android.lark";
     private static final String WORKBOOK_CSP =
         "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; " +
         "font-src 'self'; media-src 'self' blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'; form-action 'self'";
-    private static final int PICK_FILE = 10, SAVE_FILE = 11;
+    private static final int PICK_FILE = 10, SAVE_FILE = 11, PICK_FOLDER = 12;
     private WebView web;
     private ProgressBar progress;
     private LinearLayout errorPanel;
     private ValueCallback<Uri[]> fileCallback;
     private Uri[] chosenDocuments;
+    private static final class FolderPick {
+        final Uri tree;
+        final FolderUploadSelection selection;
+        FolderPick(Uri tree, FolderUploadSelection selection) {this.tree=tree; this.selection=selection;}
+    }
+    private final Map<String,FolderPick> pickedFolders=new HashMap<>();
+    private JSONObject folderRequest, folderResult;
+    private int folderPage;
+    private final ExecutorService folderScanner = Executors.newSingleThreadExecutor();
     private IncomingShare incomingShare;
     private String armedShare, shareOwner;
     private WebMessagePort uploadPort;
@@ -222,6 +238,9 @@ public final class MainActivity extends Activity {
             }
             @Override public void onPageStarted(WebView view, String url, android.graphics.Bitmap icon) {
                 uploadPage++;
+                chosenDocuments=null;
+                pickedFolders.clear();
+                folderResult=null;
                 closeUploadPort();
                 errorPanel.setVisibility(View.GONE);
                 progress.setVisibility(View.VISIBLE);
@@ -243,10 +262,10 @@ public final class MainActivity extends Activity {
             @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
                 if (fileCallback != null) fileCallback.onReceiveValue(null);
                 fileCallback = callback;
-                chosenDocuments = null;
                 if (incomingShare!=null && incomingShare.id.equals(armedShare) && incomingShare.documents.length>0) {
                     armedShare=null;
                     chosenDocuments=incomingShare.documents;
+                    pickedFolders.clear();
                     incomingShare=null;
                     shareOwner=null;
                     fileCallback=null;
@@ -347,6 +366,22 @@ public final class MainActivity extends Activity {
         if (!("https".equalsIgnoreCase(scheme) || "mailto".equalsIgnoreCase(scheme) || "tel".equalsIgnoreCase(scheme))) {
             message("此链接暂不支持在 App 内打开"); return;
         }
+        String host = uri.getHost();
+        String path = uri.getPath();
+        if ("https".equalsIgnoreCase(scheme) && host != null
+            && ("feishu.cn".equals(host) || host.endsWith(".feishu.cn"))
+            && uri.getUserInfo() == null && (uri.getPort() == -1 || uri.getPort() == 443)
+            && path != null && path.startsWith("/base/")) {
+            Uri appLink = Uri.parse("https://applink.feishu.cn/client/docs/open").buildUpon()
+                .appendQueryParameter("url", uri.toString()).build();
+            try {
+                startActivity(new Intent(Intent.ACTION_VIEW, appLink)
+                    .addCategory(Intent.CATEGORY_BROWSABLE).setPackage(FEISHU_PACKAGE));
+                return;
+            } catch (ActivityNotFoundException | SecurityException ignored) {
+                // Open the original Feishu link with the system handler below.
+            }
+        }
         try { startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)); }
         catch (ActivityNotFoundException e) { message("当前环境没有可以打开此链接的应用"); }
     }
@@ -446,7 +481,25 @@ public final class MainActivity extends Activity {
             JSONObject data=new JSONObject(raw);
             JSONObject answer=new JSONObject().put("serial",data.optInt("serial"));
             String command=data.optString("command");
-            if ("inbox-share".equals(command)) {
+            if ("pick-folder".equals(command)) {
+                if (resumed && folderRequest==null && data.optString("id").matches("[a-f0-9-]{36}")) {
+                    Intent pick = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION|Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+                    try {
+                        pickedFolders.keySet().retainAll(pickIds(data.optJSONArray("keep")));
+                        folderRequest=data;
+                        folderPage=uploadPage;
+                        startActivityForResult(pick,PICK_FOLDER);
+                        answer.put("opened",true);
+                    } catch (ActivityNotFoundException | SecurityException ignored) {
+                        folderRequest=null;
+                    }
+                }
+            } else if ("folder-result".equals(command)) {
+                if (folderResult!=null && folderResult.optString("id").equals(data.optString("id"))) {
+                    answer.put("selection",folderResult);
+                }
+            } else if ("inbox-share".equals(command)) {
                 String operation=data.optString("operation");
                 String id=data.optString("id");
                 String owner=data.optString("owner");
@@ -502,14 +555,32 @@ public final class MainActivity extends Activity {
                 int count=draft.getJSONArray("files").length();
                 String id=draft.optString("queueId"), owner=draft.optString("owner");
                 boolean usePicked=data.optBoolean("usePicked");
-                Uri[] documents=usePicked?chosenDocuments:UploadSelection.available(this,id,owner);
+                ArrayList<Uri> files=new ArrayList<>(), trees=new ArrayList<>();
+                JSONArray folderIds=draft.optJSONArray("folderPickIds");
+                Uri[] documents;
+                if (usePicked && folderIds!=null && folderIds.length()>0) {
+                    for (String pickId:pickIds(folderIds)) {
+                        FolderPick folder=pickedFolders.get(pickId);
+                        if (folder==null) {files.clear();break;}
+                        trees.add(folder.tree);
+                        files.addAll(Arrays.asList(folder.selection.documents));
+                    }
+                    documents=files.toArray(new Uri[0]);
+                } else {
+                    documents=usePicked?chosenDocuments:UploadSelection.available(this,id,owner);
+                    if (!usePicked && documents!=null) trees.addAll(Arrays.asList(UploadSelection.availableTrees(this,id,owner)));
+                }
                 String reason=null;
                 if (!resumed) reason="foreground";
                 else if (AttachmentUploadService.isBusy()) reason="busy";
                 else if (documents==null||count!=documents.length||count<1||count>200||id.isEmpty()||owner.isEmpty()) {
                     reason="selection";
-                } else if (!startAttachmentUpload(draft,documents,usePicked)) reason="service";
-                else if (usePicked) chosenDocuments=null;
+                } else if (!startAttachmentUpload(draft,documents,usePicked,trees.toArray(new Uri[0]))) reason="service";
+                else if (usePicked) {
+                    chosenDocuments=null;
+                    pickedFolders.clear();
+                    folderResult=null;
+                }
                 answer.put("accepted",reason==null);
                 if (reason!=null) answer.put("reason",reason);
             }
@@ -527,16 +598,18 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked) {
+    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked,Uri[] trees) {
         String[] urls=new String[documents.length];
-        ClipData clip=ClipData.newRawUri("附件",documents[0]);
+        Uri[] grants=trees.length==0 ? documents : trees;
+        ClipData clip=ClipData.newRawUri("附件",grants[0]);
         for (int index=0; index<documents.length; index++) {
             urls[index]=documents[index].toString();
-            if (index>0) clip.addItem(new ClipData.Item(documents[index]));
         }
+        for (int index=1; index<grants.length; index++) clip.addItem(new ClipData.Item(grants[index]));
         Intent upload=new Intent(this,AttachmentUploadService.class).putExtra("upload",draft.toString()).putExtra("documents",urls);
         upload.setClipData(clip);
         upload.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        if (trees.length>0) upload.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
         AttachmentUploadService.starting(draft.optString("queueId"));
         try {
             if (Build.VERSION.SDK_INT>=26) startForegroundService(upload); else startService(upload);
@@ -544,7 +617,7 @@ public final class MainActivity extends Activity {
             AttachmentUploadService.abandonStartup();
             return false;
         }
-        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents);
+        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents,trees);
         if (Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED
                 && !getPreferences(MODE_PRIVATE).getBoolean("attachment_notice_requested",false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("attachment_notice_requested",true).apply();
@@ -571,11 +644,15 @@ public final class MainActivity extends Activity {
 
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == PICK_FOLDER && folderRequest!=null) readFolderResult(result,data);
         if (request == PICK_FILE && fileCallback != null) {
             ValueCallback<Uri[]> callback = fileCallback;
             fileCallback = null;
             Uri[] selection = selectedDocumentUris(result, data);
-            chosenDocuments=selection;
+            if (selection!=null) {
+                chosenDocuments=selection;
+                pickedFolders.clear();
+            }
             callback.onReceiveValue(selection);
             if (selection == null && result == RESULT_OK) {
                 message("文件选择器没有返回可读取的附件，请重新选择。");
@@ -635,6 +712,77 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void readFolderResult(int result, Intent data) {
+        JSONObject request=folderRequest;
+        int page=folderPage;
+        Uri tree=result==RESULT_OK && data!=null ? data.getData() : null;
+        if (tree==null || !"content".equals(tree.getScheme())) {
+            finishFolderScan(request,page,null,null,tree==null?null:"系统未返回可读取的文件夹");
+            return;
+        }
+        folderScanner.execute(()->{
+            FolderUploadSelection selection=null;
+            String error=null;
+            try {
+                Set<String> extensions=new HashSet<>(Arrays.asList(request.optString("accept").split(",")));
+                int count=Math.max(1,Math.min(200,request.optInt("maxFiles")));
+                long bytes=Math.max(1,Math.min(25L*1024*1024,request.optLong("maxBytes")));
+                selection=FolderUploadSelection.scan(getContentResolver(),tree,extensions,count,bytes);
+            } catch (IOException issue) {
+                error=issue.getMessage();
+            } catch (Exception issue) {
+                error="无法读取所选文件夹，请检查目录权限后重试";
+            }
+            FolderUploadSelection scanned=selection;
+            String message=error;
+            runOnUiThread(()->finishFolderScan(request,page,tree,scanned,message));
+        });
+    }
+
+    private void finishFolderScan(JSONObject request,int page,Uri tree,FolderUploadSelection selection,String error) {
+        if (folderRequest!=request) return;
+        folderRequest=null;
+        if (web==null || page!=uploadPage || !isWorkbookPage(web.getUrl())) return;
+        try {
+            if (selection!=null && selection.documents.length>0) {
+                int bytes=selection.manifestLength;
+                Set<String> earlierDocuments=new HashSet<>();
+                for (FolderPick folder:pickedFolders.values()) {
+                    bytes+=folder.selection.manifestLength;
+                    for (Uri uri:folder.selection.documents) earlierDocuments.add(documentKey(uri));
+                }
+                for (Uri uri:selection.documents) {
+                    if (earlierDocuments.contains(documentKey(uri))) {
+                        error="这个目录和已选目录有重复文件，请选择其他目录，或先移除重复的目录";
+                        break;
+                    }
+                }
+                if (bytes>120000) error="所选目录的文件路径太多，请分开上传";
+            }
+            JSONObject result=selection==null?new JSONObject():selection.preview;
+            result.put("id",request.optString("id"));
+            if (error!=null) result.put("error",error);
+            if (error==null && selection!=null && selection.documents.length>0) {
+                pickedFolders.put(request.optString("id"),new FolderPick(tree,selection));
+            }
+            folderResult=result;
+            web.evaluateJavascript("window.dispatchEvent(new Event('palm-work-folder-ready'))",null);
+        } catch (Exception ignored) { }
+    }
+
+    private static ArrayList<String> pickIds(JSONArray values) {
+        ArrayList<String> ids=new ArrayList<>();
+        if (values!=null) for (int index=0;index<values.length();index++) {
+            String id=values.optString(index);
+            if (id.matches("[a-f0-9-]{36}") && !ids.contains(id)) ids.add(id);
+        }
+        return ids;
+    }
+
+    private static String documentKey(Uri uri) {
+        return uri.getAuthority()+":"+DocumentsContract.getDocumentId(uri);
+    }
+
     @Override protected void onSaveInstanceState(Bundle state) {
         super.onSaveInstanceState(state);
         if (incomingShare!=null) {
@@ -660,6 +808,7 @@ public final class MainActivity extends Activity {
         if (fileCallback != null) { fileCallback.onReceiveValue(null); fileCallback = null; }
         if (web != null) { web.stopLoading(); web.destroy(); }
         downloads.shutdown();
+        folderScanner.shutdownNow();
         super.onDestroy();
     }
 }

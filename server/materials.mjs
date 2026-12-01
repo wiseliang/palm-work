@@ -53,6 +53,7 @@ class MaterialCloudError extends Error {
 }
 
 const cloudErrors = {
+  'base-table-missing': [404, '飞书里还没有「工作簿资料」数据表，请回到工作簿重新同步年度资料'],
   privateFolder: [503, '当前账号的飞书目录权限或位置未通过核验，请联系管理员'],
   paused: [503, '飞书上传暂未开启，已有原件仍可读取'],
   preparing: [503, '当前账号的飞书目录尚待确认，请稍后重试'],
@@ -306,15 +307,16 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
   for (const [name, definition] of [
     ['storage', "TEXT NOT NULL DEFAULT 'local'"],
     ['remote_ref', 'TEXT'],
-    ['sha256', 'TEXT']
+    ['sha256', 'TEXT'],
+    ['folder_path', "TEXT NOT NULL DEFAULT ''"]
   ]) {
     if (!columns.has(name)) db.exec('ALTER TABLE material_files ADD COLUMN ' + name + ' ' + definition);
   }
   const filesFor = db.prepare('SELECT * FROM material_files WHERE record_id=? ORDER BY rowid');
   const jobFor = db.prepare('SELECT * FROM material_upload_jobs WHERE user_id=? AND job_id=?');
   const jobsInFlight = new Set();
-  const publicFile = ({id, name, ext, size, storage}) => ({
-    id, name, ext, size, storage, preview:imageTypes.has(ext), audio:audioTypes.has(ext), video:videoTypes.has(ext),
+  const publicFile = ({id, name, ext, size, storage, folder_path}) => ({
+    id, name, ext, size, storage, ...(folder_path ? {folder:folder_path} : {}), preview:imageTypes.has(ext), audio:audioTypes.has(ext), video:videoTypes.has(ext),
     category:photoExts.includes(ext)?'photos':videoTypes.has(ext)?'video':audioTypes.has(ext)?'audio':'documents'
   });
   const organizationTag=record=>createHash('sha256').update(JSON.stringify([
@@ -366,7 +368,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       params.push(type);
     }
     if (keyword) {
-      where += ' AND (instr(lower(title || char(10) || project || char(10) || outcome),lower(?))>0 OR EXISTS (SELECT 1 FROM material_files f WHERE f.record_id=material_records.id AND instr(lower(f.name),lower(?))>0) OR EXISTS (SELECT 1 FROM material_drive_links l LEFT JOIN material_drive_files x ON x.link_id=l.id AND x.available=1 WHERE l.record_id=material_records.id AND (instr(lower(l.label),lower(?))>0 OR instr(lower(x.name),lower(?))>0)) OR ' + textMatch + ')';
+      where += " AND (instr(lower(title || char(10) || project || char(10) || outcome),lower(?))>0 OR EXISTS (SELECT 1 FROM material_files f WHERE f.record_id=material_records.id AND instr(lower(CASE WHEN f.folder_path='' THEN f.name ELSE f.folder_path || '/' || f.name END),lower(?))>0) OR EXISTS (SELECT 1 FROM material_drive_links l LEFT JOIN material_drive_files x ON x.link_id=l.id AND x.available=1 WHERE l.record_id=material_records.id AND (instr(lower(l.label),lower(?))>0 OR instr(lower(x.name),lower(?))>0)) OR " + textMatch + ')';
       params.push(keyword,keyword,keyword,keyword,keyword);
     }
     return {year, where, params, keyword};
@@ -744,7 +746,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       if (jobKey && jobsInFlight.has(jobKey)) fail(429, '这批资料正在上传，请稍后查看或重试');
       const fingerprint = createHash('sha256').update(JSON.stringify([
         req.params.id ?? null, title, project, outcome, occurred, taskId, data.version, data.representative,
-        files.map(({name, size, sha256}) => [name, size, sha256]),
+        files.map(({name, size, sha256, folder_path}) => folder_path ? [name,size,sha256,folder_path] : [name,size,sha256]),
         ...(driveLink ? [driveLink.url] : []),...(inbox?[true]:[])
       ])).digest('hex');
       const job = jobId ? jobFor.get(user, jobId) : null;
@@ -757,16 +759,25 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       if (job && cloud.uploadsEnabled === false) throw cloudError({code: 'paused'});
       const useCloud = Boolean(folder || remoteUpload);
       const content = new Map();
+      const originalByContent = new Map();
+      const contentKey = file => JSON.stringify([file.size,file.sha256]);
+      const attachmentKey = file => file.folder_path
+        ? JSON.stringify([file.size,file.sha256,file.folder_path,file.name]) : contentKey(file);
       if (req.params.id) {
-        for (const file of filesFor.all(req.params.id)) if (file.sha256) content.set(file.size+':'+file.sha256,file.id);
+        for (const file of filesFor.all(req.params.id)) {
+          if (!file.sha256) continue;
+          content.set(attachmentKey(file),file.id);
+          if (file.storage==='feishu' && file.remote_ref) originalByContent.set(contentKey(file),file.remote_ref);
+        }
       }
       const reserved = job ? JSON.parse(job.files) : files.map(file => {
-        const key = file.size+':'+file.sha256;
+        const key = attachmentKey(file);
         const target = content.get(key);
         if (target) return {id:file.id,state:'duplicate',target,name:file.name};
         content.set(key,file.id);
-        return file.reuseRef
-          ? {id:file.id,state:'saved',reference:file.reuseRef,reused:true}
+        const reuse = file.reuseRef ?? (file.folder_path ? originalByContent.get(contentKey(file)) : null);
+        return reuse
+          ? {id:file.id,state:'saved',reference:reuse,reused:true}
           : {id:file.id,state:'ready'};
       });
       const workingFiles = files.map((file, index) => ({...file, source: file.source ?? path.join(temp, file.id), id: reserved[index].id}));
@@ -878,7 +889,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
           } else db.prepare('INSERT INTO material_records(id,user_id,task_id,occurred,title,project,outcome,representative,updated_at,inbox) VALUES(?,?,?,?,?,?,?,?,?,?)')
             .run(recordId,user,taskId,occurred,title,project,outcome,representative,updated,inbox?1:0);
           if (addDriveLink) driveLinks.addLink(recordId,driveLink);
-          const insertFile = db.prepare('INSERT INTO material_files(id,record_id,name,ext,size,storage,remote_ref,sha256) VALUES(?,?,?,?,?,?,?,?)');
+          const insertFile = db.prepare('INSERT INTO material_files(id,record_id,name,ext,size,storage,remote_ref,sha256,folder_path) VALUES(?,?,?,?,?,?,?,?,?)');
           for (const [index, file] of workingFiles.entries()) {
             if (reserved[index].state==='duplicate') continue;
             if (!folder) {
@@ -886,7 +897,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
               renameSync(file.source, destination);
               moved.push(destination);
             }
-            insertFile.run(file.id, recordId, file.name, file.ext, file.size, folder ? 'feishu' : 'local', reserved[index].reference ?? null, file.sha256);
+            insertFile.run(file.id, recordId, file.name, file.ext, file.size, folder ? 'feishu' : 'local', reserved[index].reference ?? null, file.sha256, file.folder_path ?? '');
           }
           if (folder) db.prepare('UPDATE material_upload_jobs SET result_id=? WHERE user_id=? AND job_id=?').run(recordId, user, jobId);
           else if (jobId && (files.length || driveLink)) {

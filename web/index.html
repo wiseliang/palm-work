@@ -238,7 +238,7 @@
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.12.0 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.13.1 · 日期按北京时间</p>
     </main>
   </div>
   <dialog id="partner-update-dialog" aria-labelledby="partner-update-title">
@@ -444,6 +444,12 @@
         <span class="file-pick-button">＋ 选择照片、视频、音频或文档</span>
         <small id="material-upload-limit">可一次选择多份附件，系统自动分批上传。</small>
       </label>
+      <button id="material-folder-pick" class="quiet outline" type="button" hidden>选择本地文件夹</button>
+      <ul id="material-folder-groups" class="material-file-list" aria-label="已选文件夹" hidden></ul>
+      <details id="material-folder-skipped" hidden>
+        <summary></summary>
+        <ul></ul>
+      </details>
       <p id="material-picked-summary" class="material-picked-summary" role="status" hidden></p>
       <button id="material-clear-files" class="quiet outline" type="button" hidden>清空已选文件</button>
       <ul id="material-selected" class="material-file-list" aria-label="本次选择的附件"></ul>

@@ -194,6 +194,7 @@ public final class AttachmentUploadService extends Service {
         String signature=signature(uri,size,buffer);
         // Creating an existing transfer also verifies the selected file against its registered checksum.
         JSONObject metadata=new JSONObject().put("name",file.getString("name")).put("size",size).put("signature",signature);
+        if (file.has("folder")) metadata.put("folder",file.getString("folder"));
         transfer=request(route,"POST",metadata,null,0,cookie,user).getJSONObject("transfer");
         if (transfer.optBoolean("reused")) {
             report(queue,"running","复用飞书原件，无需重复传输 · "+file.getString("name"),index,total,100);

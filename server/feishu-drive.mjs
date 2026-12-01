@@ -360,13 +360,29 @@ export function createFeishuDrive({appId, appSecret, uploads = false, oauth = fa
     }
     await checkBase(folder,ref);
   }
+  function findMaterialsTable(tables) {
+    const matches = tables.filter(item=>item.name===tableName);
+    if (matches.length>1 || (matches.length && !matches[0].table_id)) throw driveError('uncertain');
+    return matches[0]?.table_id;
+  }
+
   async function baseLink(ref) {
-    const result = await api('/bitable/v1/apps/'+encodeURIComponent(ref));
+    const endpoint = '/bitable/v1/apps/'+encodeURIComponent(ref);
+    const tableId = findMaterialsTable(await list(endpoint+'/tables','items',{}));
+    if (!tableId) throw driveError('base-table-missing');
+    const result = await api(endpoint);
+    let url = new URL('https://www.feishu.cn/base/'+encodeURIComponent(ref));
     try {
-      const url = new URL(result.app?.url);
-      if (url.protocol==='https:' && /(^|\.)feishu\.cn$/.test(url.hostname)) return url.href;
+      const candidate = new URL(result.app?.url);
+      if (candidate.protocol==='https:' && /(^|\.)feishu\.cn$/.test(candidate.hostname)
+        && !candidate.username && !candidate.password && !candidate.port && candidate.pathname.startsWith('/base/')) {
+        url = candidate;
+      }
     } catch {}
-    return 'https://www.feishu.cn/base/'+encodeURIComponent(ref);
+    url.searchParams.set('table',tableId);
+    url.searchParams.delete('view');
+    url.hash = '';
+    return url.href;
   }
 
   async function updateDashboard(ref, year) {
@@ -393,15 +409,38 @@ export function createFeishuDrive({appId, appSecret, uploads = false, oauth = fa
     return {state:'ready',components:configs.length};
   }
 
+  async function removeEmptyStarterTable(tables, tableId, signal) {
+    const all = await list(tables,'items',{},signal);
+    if (all.length!==2 || !all.some(table=>table.table_id===tableId && table.name===tableName)) return;
+    const starter = all.find(table=>table.name==='数据表' && table.table_id!==tableId);
+    if (!starter?.table_id) return;
+    const endpoint = tables+'/'+encodeURIComponent(starter.table_id);
+    const [columns, views] = await Promise.all([
+      list(endpoint+'/fields','items',{},signal), list(endpoint+'/views','items',{},signal)
+    ]);
+    const expected = [['文本',1],['单选',3],['日期',5],['附件',17]];
+    if (columns.length!==expected.length || !expected.every(([name,type])=>
+      columns.some(field=>field.field_name===name && field.type===type && (name!=='文本' || field.is_primary===true))
+    )) return;
+    if (views.length!==1 || views[0].view_name!=='表格' || views[0].view_type!=='grid') return;
+    const page = await api(endpoint+'/records?page_size=11',{signal});
+    const rows = page.items ?? (page.total===0 ? [] : null);
+    if (page.has_more!==false || !Array.isArray(rows) || rows.length>10 || !rows.every(row=>
+      row.fields && typeof row.fields==='object' && !Array.isArray(row.fields)
+      && Object.values(row.fields).every(value=>value===null || value==='' || (Array.isArray(value) && !value.length))
+    )) return;
+    await api(endpoint,{method:'DELETE',signal});
+  }
+
   async function syncBase(ref, records, year) {
     const tables='/bitable/v1/apps/'+encodeURIComponent(ref)+'/tables';
     const signal=AbortSignal.timeout(105_000);
-    const named=(await list(tables,'items',{},signal)).filter(item=>item.name===tableName);
-    if(named.length>1)throw driveError('uncertain');
-    const tableId=named[0]?.table_id??(await api(tables,{body:{table:{name:tableName,default_view_name:'资料清单',fields}},signal})).table_id;
+    const existingTables = await list(tables,'items',{},signal);
+    const existingTableId = findMaterialsTable(existingTables);
+    const tableId=existingTableId??(await api(tables,{body:{table:{name:tableName,default_view_name:'资料清单',fields}},signal})).table_id;
     if(!tableId)throw driveError('uncertain');
     const table=tables+'/'+encodeURIComponent(tableId);
-    if (named.length) {
+    if (existingTableId) {
       const tableFields = await list(table+'/fields','items',{},signal);
       for (const field_name of [monthField,reportingStatus]) {
         if (!tableFields.some(field=>field.field_name===field_name)) {
@@ -447,6 +486,13 @@ export function createFeishuDrive({appId, appSecret, uploads = false, oauth = fa
     for(const [operation,batch] of [['batch_create',created],['batch_update',updated]]){
       for(let start=0;start<batch.length;start+=100){
         await api(endpoint+'/'+operation,{body:{records:batch.slice(start,start+100)},signal});
+      }
+    }
+    if (existingTables.some(item=>item.name==='数据表')) {
+      try {
+        await removeEmptyStarterTable(tables, tableId, signal);
+      } catch {
+        // Leave the synchronized data usable and retry cleanup on the next sync.
       }
     }
     let dashboard;

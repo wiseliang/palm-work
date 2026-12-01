@@ -1,5 +1,6 @@
 let nativeUploadPort;
 const androidVersion = navigator.userAgent.match(/PalmWork\/(\d+)\.(\d+)\.(\d+)/);
+const supportsFolderUpload = Boolean(androidVersion && (+androidVersion[1]>1 || (+androidVersion[1]===1 && +androidVersion[2]>=13)));
 const requiresAndroidUpload = Boolean(androidVersion &&
   (+androidVersion[1]>1 || (+androidVersion[1]===1 && (+androidVersion[2]>7 ||
     (+androidVersion[2]===7 && +androidVersion[3]>=2)))));
@@ -48,6 +49,11 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   const overview = $('material-overview');
   const taskSelect = $('material-task');
   const picker = $('material-files');
+  const folderButton = $('material-folder-pick');
+  const folderSkipped = $('material-folder-skipped');
+  const folderList = $('material-folder-groups');
+  let folderPreview, folderRequest;
+  const selectionFiles = () => folderPreview?.files ?? [...picker.files];
   const driveEntry = $('material-drive-entry');
   const driveURL = $('material-drive-url');
   const clearFiles = $('material-clear-files');
@@ -369,6 +375,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     const row = node('li', '', 'attachment-row');
     const information = node('span', '', 'attachment-info');
     information.append(node('strong', file.name), node('small', fileSizeLabel(file)), storageTag(file.storage));
+    if (file.folder) information.append(node('small',file.folder));
     row.append(fileIcon(file), information);
     return row;
   }
@@ -1393,8 +1400,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     const prior = representative.value || record?.representative;
     const choices = [option('自动选择', '')];
     for (const file of record?.files ?? []) if (file.preview) choices.push(option(file.name, file.id));
-    [...picker.files].forEach((file, index) => {
-      if (isImage(file)) choices.push(option(file.name, 'new:' + index));
+    selectionFiles().forEach((file, index) => {
+      if (isImage(file)) choices.push(option(file.folder ? file.folder+'/'+file.name : file.name, 'new:' + index));
     });
     representative.replaceChildren(...choices);
     representative.value = choices.some(choice => choice.value === prior) ? prior : '';
@@ -1454,7 +1461,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   }
 
   function selectionFeedback() {
-    const picked = [...picker.files];
+    const picked = selectionFiles();
     const summary = $('material-picked-summary');
     const count = picked.length;
     clearFiles.hidden = resumeMode || !count;
@@ -1467,7 +1474,13 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     const selection = photoCount===count?'已选 '+count+' 张照片':'已选 '+count+' 份附件';
     const next = resumeMode ? '点「继续上传」接着传。'
       : $('material-title').value.trim() ? '点「开始上传」提交。' : '填写事项标题后，点「开始上传」。';
-    summary.textContent = selection+' · '+next;
+    const breakdown = folderPreview ? categories.map(([key,label])=>{
+      const count=picked.filter(file=>fileCategory(file)===key).length;
+      return count ? label+' '+count : '';
+    }).filter(Boolean).join('、') : '';
+    const folders = folderPreview?.groups.length;
+    const prefix = folders ? '已选 '+folders+' 个文件夹 · '+breakdown+' · ' : '';
+    summary.textContent = prefix+selection+' · '+next;
     return count;
   }
 
@@ -1476,12 +1489,13 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     const attempt = uploadAttempt;
     const saved = attempt?.saved ?? 0;
     const active = attempt?.batches[attempt.next];
-    groupedRows(selected,[...picker.files],(file,index)=>{
+    groupedRows(selected,selectionFiles(),(file,index)=>{
       const status = index < saved ? '已保存' : index < (active?.end ?? 0) ? state : '待上传';
       const shape = status === '待重试' ? ' storage-retry' : ['已保存', '上传中'].includes(status) ? ' storage-cloud' : '';
       const row = node('li', '', 'attachment-row');
       const information = node('span', '', 'attachment-info');
       information.append(node('strong', file.name), node('small', fileSizeLabel(file)));
+      if (file.folder) information.append(node('small',file.folder));
       row.append(fileIcon(file), information, node('span', status, 'storage-tag' + shape));
       return row;
     });
@@ -1542,6 +1556,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       const row = node('li','','attachment-row');
       const info = node('span','','attachment-info');
       info.append(node('strong',file.name),node('small',fileSizeLabel(file)));
+      if (file.folder) info.append(node('small',file.folder));
       const status = index<draft.next?'已保存':file.reused?'复用飞书原件':file.staged?'已传至工作簿':file.offset?'已传 '+Math.floor(file.offset/file.size*100)+'%':'待上传';
       row.append(fileIcon(file),info,node('span',status,'storage-tag'));
       return row;
@@ -1711,9 +1726,17 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
 
   function setResumeControls(busy) {
     for (const control of form.elements) {
-      control.disabled = busy || (resumeMode && ![saveButton,picker,discard].includes(control) && !control.hasAttribute('data-close'));
+      control.disabled = busy || (resumeMode && ![saveButton,picker,folderButton,discard].includes(control)
+        && !folderList.contains(control) && !control.hasAttribute('data-close'));
     }
     discard.hidden = !resumeMode;
+    refreshFolderButton();
+  }
+
+  function refreshFolderButton() {
+    const draft = resumeMode ? readDraft() : null;
+    folderButton.hidden = !supportsFolderUpload || !nativeUploadPort || Boolean(record?.backup?.pending)
+      || (resumeMode ? !draft?.files.some(file=>file.folder) : !limits.canResume);
   }
 
   async function fingerprint(file) {
@@ -1757,7 +1780,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         if (owner!==account()||editor!==editorRevision||!dialog.open||saveButton.disabled) return;
         renderDraft(draft);
         const stage='服务器已收齐 '+stagedCount(draft)+'/'+draft.files.length+' 份。';
-        reportTransfer(stage+' 点「继续上传」；如果系统需要重新读取，会明确提示重新选择。');
+        const roots=draft.folders?.map(folder=>folder.name).join('、');
+        reportTransfer(stage+' 点「继续上传」；如果需要重选，'+(roots?'请按原顺序选择：'+roots+'。':'工作簿会提示你。'));
       } catch (err) {
         if (owner===account()&&editor===editorRevision&&dialog.open&&!saveButton.disabled) reportTransfer(err.message);
       }
@@ -1797,8 +1821,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   };
 
   async function handToAndroid(draft,owner,files,editor) {
-    const selection=files.length===draft.files.length&&files.every((file,index)=>
-      file.name===draft.files[index].name&&file.size===draft.files[index].size);
+    const selection=matchesTransferFiles(files,draft.files);
     if (!nativeUploadPort && requiresAndroidUpload) {
       reportTransfer('正在连接 Android 后台上传服务…');
       for (let step=0;step<12&&!nativeUploadPort;step++) {
@@ -1820,7 +1843,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       draft.nativeActive=true;
       draft.nativeStaged=true;
       writeDraft(owner,draft);
-      const result=await nativeRequest('start',{draft:{...draft,owner},usePicked:selection});
+      const folderPickIds=selection?folderPreview?.groups.map(group=>group.id):undefined;
+      const result=await nativeRequest('start',{draft:{...draft,owner,folderPickIds},usePicked:selection});
       if (!result?.accepted) {
         draft.nativeActive=false;
         writeDraft(owner,draft);
@@ -1877,8 +1901,9 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       if (fresh) {
         draft = {
           metadata, next:0, recordId:record?.id ?? null, version:record?.version,
-          files:files.map(file=>({id:crypto.randomUUID(),name:file.name,size:file.size,lastModified:file.lastModified}))
+          files:files.map(file=>({id:crypto.randomUUID(),name:file.name,size:file.size,lastModified:file.lastModified,folder:file.folder}))
         };
+        if (folderPreview) draft.folders=folderPreview.groups.map(group=>({name:group.name,alias:group.alias}));
         writeDraft(owner,draft);
         resumeMode = true;
       }
@@ -1903,6 +1928,9 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         queued=await handToAndroid(draft,owner,files,request);
       }
       if (account()!==owner||request!==editorRevision) return;
+      if (!queued && draft.files.slice(draft.next).some(file=>file.folder&&!confirmed.get(file.id)?.received)) {
+        throw Error('请用「选择本地文件夹」按原顺序选回这批目录，再点「继续上传」。');
+      }
       for (let index=draft.next; !queued && index<draft.files.length; index++) {
         if (account()!==owner || request!==editorRevision) return;
         const entry = draft.files[index];
@@ -1921,7 +1949,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
           if (!transfer || (draft.nativeStaged&&!entry.signature)) {
             entry.signature = signature;
             writeDraft(owner,draft);
-            ({transfer} = await api(route,{method:'POST',body:{name:entry.name,size:entry.size,signature}}));
+            ({transfer} = await api(route,{method:'POST',body:{name:entry.name,size:entry.size,signature,folder:entry.folder}}));
           }
           entry.reused=Boolean(transfer.reused);
           let offset = transfer.offset;
@@ -2269,7 +2297,10 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
 
   $('inbox-share-pending').onclick=()=>checkShare(true);
   window.addEventListener('palm-work-incoming-share',()=>checkShare());
-  window.addEventListener('palm-work-native-ready',()=>checkShare());
+  window.addEventListener('palm-work-native-ready',()=>{
+    refreshFolderButton();
+    checkShare();
+  });
 
   function finishSave(savedRecord, skipped = 0) {
     uploadAttempt = null;
@@ -2294,6 +2325,9 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   }
 
   function openEditor(item = null, task = null, options = {}) {
+    clearFolderGroups();
+    folderRequest=null;
+    folderButton.hidden=true;
     quickCapture=Boolean(options.inbox||item?.inbox);
     shareDraft=options.share??null;
     uploadAttempt = null;
@@ -2338,6 +2372,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     api('materials/upload-limits').then(result => {
       if (request !== editorRevision || account() !== owner || !dialog.open) return;
       limits={...defaultLimits,...result};
+      refreshFolderButton();
       const target = $('material-upload-target');
       if (savingOriginals) {
         target.textContent='原件正在备份。现在可以整理项目、成果说明和已保存的照片。';
@@ -2364,7 +2399,11 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     event.preventDefault();
     error.textContent = '';
     const request = editorRevision;
-    const files = [...picker.files];
+    const files = selectionFiles();
+    if (folderPreview && !limits.canResume && !resumeMode) {
+      error.textContent='当前账号未启用后台上传，请改用单文件多选。';
+      return;
+    }
     const link = driveURL.value.trim();
     const inbox=quickCapture;
     const note=inbox?$('material-quick-note').value.trim():$('material-outcome').value.trim();
@@ -2493,6 +2532,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     if (dialog.open) return;
     if (shareDraft) void nativeRequest('inbox-share',{operation:'disarm',id:shareDraft.id,owner:account()}).catch(()=>{});
     shareDraft=null;
+    folderRequest=null;
+    clearFolderGroups();
     quickCapture=false;
     editorRevision++;
     if ((uploadAttempt?.saved || resumeMode) && !library.hidden) refresh();
@@ -2513,10 +2554,11 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     picker.value = '';
     picker.onchange();
   };
-  picker.onchange = () => {
+  function renderSelectionChange() {
     error.textContent = '';
-    if (quickCapture&&picker.files.length&&$('material-title').value==='新收资料') {
-      $('material-title').value=picker.files[0].name.replace(/\.[^.]+$/,'').slice(0,160)||'新收资料';
+    const files=selectionFiles();
+    if (quickCapture&&files.length&&$('material-title').value==='新收资料') {
+      $('material-title').value=(folderPreview?.name??files[0].name.replace(/\.[^.]+$/,'')).slice(0,160)||'新收资料';
     }
     if (shareDraft&&picker.files.length) {
       $('material-share-attach').hidden=true;
@@ -2526,12 +2568,139 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       shareDraft={...shareDraft,count:0};
     }
     const count = selectionFeedback();
-    if (resumeMode) return;
+    if (resumeMode) {
+      if (folderPreview) showSelection('待续传');
+      return;
+    }
     uploadAttempt = null;
     selectCover();
     showSelection();
     saveButton.textContent = count ? '开始上传 · '+count+' 份' : quickCapture?'收进资料收件箱':'保存资料';
+  }
+  picker.onchange = () => {
+    clearFolderGroups();
+    renderSelectionChange();
   };
+  function matchesTransferFiles(files, expected) {
+    return files.length===expected.length && files.every((file,index)=>{
+      const original=expected[index];
+      return file.name===original.name && file.size===original.size && file.folder===original.folder;
+    });
+  }
+  function clearFolderGroups() {
+    folderPreview=null;
+    renderFolderGroups();
+  }
+  function setFolderGroups(groups) {
+    folderPreview=groups.length ? {
+      name:groups[0].alias,groups,files:groups.flatMap(group=>group.files)
+    } : null;
+    renderFolderGroups();
+  }
+  function renderFolderGroups() {
+    const groups=folderPreview?.groups??[];
+    folderList.hidden=!groups.length;
+    folderButton.textContent=groups.length?'再选一个文件夹':'选择本地文件夹';
+    const rows=groups.map(group=>{
+      const title=node('span',group.alias+' · '+group.files.length+' 份','attachment-info');
+      const remove=node('button','移除','quiet danger');
+      remove.type='button';
+      remove.setAttribute('aria-label','移除文件夹 '+group.alias);
+      remove.onclick=()=>{
+        if (folderRequest) return;
+        const kept=resumeMode ? groups.slice(0,groups.indexOf(group)) : groups.filter(item=>item.id!==group.id);
+        setFolderGroups(kept);
+        renderSelectionChange();
+        const draft=resumeMode&&!folderPreview ? readDraft() : null;
+        if (draft) renderDraft(draft);
+      };
+      const row=node('li','','attachment-row');
+      row.append(title,remove);
+      return row;
+    });
+    folderList.replaceChildren(...rows);
+    showFolderSkipped(groups);
+  }
+  function showFolderSkipped(groups) {
+    const count=groups.reduce((total,group)=>total+group.skippedCount,0);
+    folderSkipped.hidden=!count;
+    if (!count) return;
+    const labels=groups.flatMap(group=>group.skipped).slice(0,20);
+    if (count>labels.length) labels.push('另有 '+(count-labels.length)+' 份文件无法上传');
+    folderSkipped.querySelector('summary').textContent='有 '+count+' 份文件无法上传';
+    folderSkipped.querySelector('ul').replaceChildren(...labels.map(label=>node('li',label)));
+  }
+  folderButton.onclick=async()=>{
+    if (folderRequest) return;
+    const id=crypto.randomUUID(), owner=account(), editor=editorRevision;
+    const total=resumeMode ? readDraft()?.files.length ?? 0 : limits.maxRecordFiles-(record?.files.length??0);
+    const remaining=total-(folderPreview?.files.length??0);
+    if (remaining<=0) {
+      error.textContent=resumeMode?'已经选完这批文件，可以继续上传。':'这条资料已经达到附件上限。';
+      return;
+    }
+    folderRequest={id,owner,editor};
+    folderButton.disabled=true;
+    folderButton.textContent='等待选择或扫描文件夹…';
+    picker.disabled=true;
+    saveButton.disabled=true;
+    error.textContent='';
+    try {
+      const result=await nativeRequest('pick-folder',{
+        id,accept:picker.accept,maxFiles:remaining,maxBytes:limits.maxFileBytes,
+        keep:folderPreview?.groups.map(group=>group.id)??[]
+      });
+      if (!result?.opened) throw Error('手机无法打开文件夹选择器。可用「选择照片、视频、音频或文档」多选。');
+    } catch (issue) {
+      finishFolderSelection({id,error:issue.message});
+    }
+  };
+  function finishFolderSelection(result) {
+    if (!folderRequest||result.id!==folderRequest.id||folderRequest.editor!==editorRevision||
+        folderRequest.owner!==account()||!dialog.open) return;
+    folderRequest=null;
+    folderButton.disabled=false;
+    folderButton.textContent=folderPreview?'再选一个文件夹':'选择本地文件夹';
+    picker.disabled=false;
+    saveButton.disabled=false;
+    if (result.error) {error.textContent=result.error;return;}
+    if (!result.files) return;
+    const groups=folderPreview?.groups??[];
+    if (!result.files.length) {
+      showFolderSkipped([...groups,result]);
+      error.textContent='这个文件夹里没有可上传的文件。';
+      return;
+    }
+    let alias=result.name;
+    for (let index=2;groups.some(group=>group.alias===alias);index++) alias=result.name+' ('+index+')';
+    const draft=resumeMode ? readDraft() : null;
+    const expectedFolder=draft?.folders?.[groups.length];
+    if (expectedFolder?.name===result.name) alias=expectedFolder.alias;
+    const files=result.files.map(file=>({...file,folder:alias+file.folder.slice(result.name.length)}));
+    if (files.some(file=>file.folder.length>400)) {
+      error.textContent='这个文件夹的相对路径过长，请直接选择它的子文件夹。';
+      return;
+    }
+    if (resumeMode) {
+      const offset=folderPreview?.files.length??0;
+      if (!draft || !matchesTransferFiles(files,draft.files.slice(offset,offset+files.length))) {
+        error.textContent='目录内容或顺序和原批次不一致。请按原顺序重选文件夹。';
+        return;
+      }
+    }
+    picker.value='';
+    setFolderGroups([...groups,{...result,alias,files}]);
+    if (!$('material-title').value.trim()) $('material-title').value=result.name.slice(0,160);
+    renderSelectionChange();
+  }
+  window.addEventListener('palm-work-folder-ready',async()=>{
+    const id=folderRequest?.id;
+    if (!id) return;
+    try {
+      const response=await nativeRequest('folder-result',{id});
+      finishFolderSelection(response?.selection??{id,error:'暂时无法读取扫描结果，请重新选择文件夹。'});
+    } catch (issue) {finishFolderSelection({id,error:issue.message});}
+  });
   $('material-title').addEventListener('input',selectionFeedback);
   $('material-add').onclick = () => openEditor();
   for (const [button,panel] of [['material-filter-toggle','material-filter-fields'],['material-upload-toggle','material-upload-content']]) {

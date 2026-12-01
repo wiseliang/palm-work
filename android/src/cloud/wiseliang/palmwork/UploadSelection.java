@@ -4,6 +4,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
+import java.util.Arrays;
 import org.json.JSONArray;
 
 final class UploadSelection {
@@ -27,17 +28,30 @@ final class UploadSelection {
         return decode(preferences.getString("documents",""));
     }
 
-    static synchronized void remember(Context context,String id,String owner,Uri[] documents) {
+    static synchronized Uri[] availableTrees(Context context, String id, String owner) {
         SharedPreferences preferences=store(context);
-        Uri[] previous=decode(preferences.getString("documents",""));
-        if (previous!=null) release(context,previous);
-        JSONArray entries=new JSONArray();
-        for (Uri uri:documents) {
-            entries.put(uri.toString());
-            try {context.getContentResolver().takePersistableUriPermission(uri,READ);}
-            catch (RuntimeException ignored) { /* Some providers grant only the current foreground task. */ }
+        if (!id.equals(preferences.getString("id","")) || !owner.equals(preferences.getString("owner",""))) return new Uri[0];
+        return trees(preferences);
+    }
+
+    private static Uri[] trees(SharedPreferences preferences) {
+        Uri[] trees=decode(preferences.getString("trees",""));
+        if (trees!=null) return trees;
+        String legacy=preferences.getString("tree","");
+        return legacy.isEmpty()?new Uri[0]:new Uri[]{Uri.parse(legacy)};
+    }
+
+    static synchronized void remember(Context context,String id,String owner,Uri[] documents,Uri[] roots) {
+        SharedPreferences preferences=store(context);
+        Uri[] previous=trees(preferences);
+        if (previous.length==0) previous=decode(preferences.getString("documents",""));
+        Uri[] grants=roots.length==0?documents:roots;
+        for (Uri uri:grants) persist(context,uri);
+        if (previous!=null) for (Uri uri:previous) {
+            if (!Arrays.asList(grants).contains(uri)) release(context,new Uri[]{uri});
         }
-        preferences.edit().putString("id",id).putString("owner",owner).putString("documents",entries.toString())
+        preferences.edit().putString("id",id).putString("owner",owner).putString("documents",encode(documents))
+            .remove("tree").putString("trees",encode(roots))
             .putLong("updated",System.currentTimeMillis()).apply();
     }
 
@@ -45,7 +59,9 @@ final class UploadSelection {
         SharedPreferences preferences=store(context);
         if (!id.equals(preferences.getString("id",""))) return;
         Uri[] documents=decode(preferences.getString("documents",""));
-        if (documents!=null) release(context,documents);
+        Uri[] roots=trees(preferences);
+        if (roots.length>0) release(context,roots);
+        else if (documents!=null) release(context,documents);
         preferences.edit().clear().apply();
     }
 
@@ -68,10 +84,21 @@ final class UploadSelection {
         } catch (Exception ignored) {return null;}
     }
 
+    private static String encode(Uri[] documents) {
+        JSONArray entries=new JSONArray();
+        for (Uri uri:documents) entries.put(uri.toString());
+        return entries.toString();
+    }
+
     private static void release(Context context,Uri[] documents) {
         for (Uri uri:documents) {
             try {context.getContentResolver().releasePersistableUriPermission(uri,READ);}
             catch (RuntimeException ignored) {}
         }
+    }
+
+    private static void persist(Context context,Uri uri) {
+        try {context.getContentResolver().takePersistableUriPermission(uri,READ);}
+        catch (RuntimeException ignored) { /* Some providers grant only the current foreground task. */ }
     }
 }

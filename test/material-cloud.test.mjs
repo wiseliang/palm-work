@@ -74,15 +74,15 @@ function client(base) {
   let cookie;
   return {
     set base(value) { base = value; },
-    async request(route, {body, job, method} = {}) {
+    async request(route, {body, job, method, headers = {}} = {}) {
       const multipart = body instanceof FormData;
-      const headers = {};
+      const raw = Buffer.isBuffer(body);
       if (cookie) headers.Cookie = cookie;
       if (job) headers['Idempotency-Key'] = job;
-      if (body && !multipart) headers['Content-Type'] = 'application/json';
+      if (body && !multipart && !raw) headers['Content-Type'] = 'application/json';
       const response = await fetch(base + route, {
         method: method ?? (body ? 'POST' : 'GET'), headers,
-        body: multipart ? body : body ? JSON.stringify(body) : undefined
+        body: multipart || raw ? body : body ? JSON.stringify(body) : undefined
       });
       if (response.headers.has('set-cookie')) cookie = response.headers.get('set-cookie').split(';')[0];
       return response;
@@ -102,6 +102,60 @@ function client(base) {
     }
   };
 }
+
+test('整夹续传保留不同子目录的同名附件，复用原件并按目录导出', async () => {
+  const dir=mkdtempSync(path.join(tmpdir(),'palm-folder-upload-'));
+  const drive=simulatedDrive();
+  drive.uploadsEnabled=true;
+  drive.folderFor=()=> 'fixture-private-folder';
+  drive.findAccountFolder=drive.folderFor;
+  drive.checkAccountFolder=()=>{};
+  const service=await serve(dir,drive);
+  try {
+    const owner=client(service.base);
+    const user=await owner.register('folder_user');
+    const bytes=Buffer.from('same training notes');
+    const payload={name:'笔记.txt',size:bytes.length,signature:sha256(bytes)};
+    const folders=['培训/上午','培训/下午'];
+    const ids=folders.map(()=>randomUUID());
+    for (const [index,id] of ids.entries()) {
+      const route='materials/transfers/'+id;
+      const created=await owner.request(route,{body:{...payload,folder:folders[index]}});
+      assert.equal(created.status,201);
+      assert.equal((await owner.request(route,{body:{...payload,folder:'../其他目录'}})).status,400);
+      assert.equal((await owner.request(route,{body:{...payload,folder:'培训/别的目录'}})).status,409);
+      const sent=await owner.request(route,{method:'PATCH',body:bytes,headers:{
+        'Content-Type':'application/offset+octet-stream','Upload-Offset':'0'
+      }});
+      assert.equal(sent.status,200);
+    }
+    const queue='materials/transfer-queue/'+randomUUID();
+    const queued=await owner.request(queue,{body:{ids,first:0,metadata:{title:'培训材料',occurred:'2026-02-01'}}});
+    assert.equal(queued.status,202);
+    let job;
+    for (let tries=0;tries<60;tries++) {
+      ({job}=await (await owner.request(queue)).json());
+      if (['done','failed'].includes(job.state)) break;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal(job.state,'done',job.error);
+    const result=await (await owner.request('materials/record/'+job.recordId)).json();
+    assert.deepEqual(result.record.files.map(file=>file.folder),folders);
+    assert.equal(drive.uploads,1);
+    const search=await (await owner.request('materials?year=2026&q='+encodeURIComponent('培训/下午/笔记.txt'))).json();
+    assert.equal(search.total,1);
+    const archive=await owner.request('materials/export?year=2026&account='+encodeURIComponent(user));
+    assert.equal(archive.status,200);
+    const file=path.join(dir,'folder-export.zip');
+    writeFileSync(file,Buffer.from(await archive.arrayBuffer()));
+    const names=execFileSync('/usr/bin/python3',['-c','import sys,zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))',file],{encoding:'utf8'});
+    assert.match(names,/培训\/上午\/01-笔记.txt/);
+    assert.match(names,/培训\/下午\/02-笔记.txt/);
+  } finally {
+    await service.close();
+    rmSync(dir,{recursive:true,force:true});
+  }
+});
 
 test('飞书模拟试点支持重试、账号隔离、混合导出和快照恢复', async () => {
   const dir = mkdtempSync(path.join(tmpdir(), 'palm-feishu-test-'));
@@ -325,6 +379,84 @@ function driveTransport() {
     }
   };
 }
+
+test('飞书入口打开工作簿资料表，并绕开默认表', async () => {
+  const {createFeishuDrive} = await import('../server/feishu-drive.mjs');
+  const tables = [{name:'年度资料看板',table_id:'tblDefault'}];
+  const cloud = createFeishuDrive({
+    appId:'fixture-app',appSecret:'fixture-secret',oauth:true,
+    async request(address) {
+      const url = new URL(address);
+      const send = data => Response.json({code:0,data});
+      switch (url.pathname) {
+        case '/open-apis/auth/v3/tenant_access_token/internal':
+          return Response.json({code:0,tenant_access_token:'fixture-session',expire:7200});
+        case '/open-apis/bitable/v1/apps/baseToken/tables':
+          return send({items:tables,has_more:false});
+        case '/open-apis/bitable/v1/apps/baseToken':
+          return send({app:{url:'https://team.feishu.cn/base/baseToken?table=tblDefault&view=vewDefault'}});
+        default:
+          assert.fail('unexpected Drive API: '+url.pathname);
+      }
+    }
+  });
+  await assert.rejects(cloud.authorizeReader.baseLink('baseToken'),{code:'base-table-missing'});
+  tables.push({name:'工作簿资料',table_id:'tblWorkbook'});
+  assert.equal(await cloud.authorizeReader.baseLink('baseToken'),'https://team.feishu.cn/base/baseToken?table=tblWorkbook');
+});
+
+test('年度同步仅在资料表准备好后移除全空的飞书默认表', async () => {
+  const {createFeishuDrive} = await import('../server/feishu-drive.mjs');
+  const tables = [{name:'数据表',table_id:'tblDefault'}];
+  let starterFields = {};
+  let deletes = 0;
+  const cloud = createFeishuDrive({
+    appId:'fixture-app',appSecret:'fixture-secret',
+    async request(address, options) {
+      const path = new URL(address).pathname.replace('/open-apis','');
+      const send = data => Response.json({code:0,data});
+      const page = items => send({items,has_more:false});
+      const endpoint = '/bitable/v1/apps/baseToken/tables';
+      if (path==='/auth/v3/tenant_access_token/internal') {
+        return Response.json({code:0,tenant_access_token:'fixture-session',expire:7200});
+      }
+      if (path===endpoint && options.method==='GET') return page(tables);
+      if (path===endpoint && options.method==='POST') {
+        assert.equal(JSON.parse(options.body).table.name,'工作簿资料');
+        tables.push({name:'工作簿资料',table_id:'tblMaterials'});
+        return send({table_id:'tblMaterials'});
+      }
+      if (path===endpoint+'/tblDefault' && options.method==='DELETE') {
+        assert.ok(tables.some(table=>table.table_id==='tblMaterials'));
+        tables.shift();
+        deletes++;
+        return send({});
+      }
+      if (path===endpoint+'/tblDefault/fields') return page([
+        {field_name:'文本',type:1,is_primary:true},{field_name:'单选',type:3},
+        {field_name:'日期',type:5},{field_name:'附件',type:17}
+      ]);
+      if (path===endpoint+'/tblDefault/views') return page([{view_name:'表格',view_type:'grid'}]);
+      if (path===endpoint+'/tblDefault/records') return page([{fields:starterFields}]);
+      if (path===endpoint+'/tblMaterials/views') return page([{view_name:'整理看板'}]);
+      if (path===endpoint+'/tblMaterials/fields') return page([
+        {field_name:'统计月份'},{field_name:'资料整理标记'}
+      ]);
+      if (path===endpoint+'/tblMaterials/records') return page([]);
+      if (path.endsWith('/dashboards')) return page([{name:'2026 年工作汇报',dashboard_id:'dashboard'}]);
+      if (path.endsWith('/blocks')) return page(['月度工作量','项目成果','待整理资料'].map(name=>({name})));
+      assert.fail('unexpected Feishu API '+options.method+' '+path);
+    }
+  });
+  starterFields = {文本:'有人写过的内容'};
+  await cloud.syncBase('baseToken',[],'2026');
+  assert.equal(tables.length,2);
+  starterFields = {};
+  await cloud.syncBase('baseToken',[],'2026');
+  await cloud.syncBase('baseToken',[],'2026');
+  assert.deepEqual(tables,[{name:'工作簿资料',table_id:'tblMaterials'}]);
+  assert.equal(deletes,1);
+});
 
 test('飞书为每个工作簿账号建立不同私有目录，独立统计、无账号配额、隔离和首次创建恢复', async () => {
   const dir = mkdtempSync(path.join(tmpdir(),'palm-feishu-account-spaces-'));

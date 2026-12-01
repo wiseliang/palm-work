@@ -279,7 +279,7 @@ try {
   assert.deepEqual(queuedLinks.map(link=>link.url),['https://workshop.feishu.cn/drive/folder/fldcSitePhotos']);
   assert.equal(files.size,79);
   const nativeContext=await browser.newContext({
-    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.7.5'
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.13.1'
   });
   await register(nativeContext,'native_uploader');
   const nativePage=await nativeContext.newPage();
@@ -291,6 +291,8 @@ try {
     let busy=false;
     let info={};
     let retained;
+    let folderSelection;
+    let folderPicks=0;
     window.nativeResumeStarts=[];
     window.rejectNextNativeStart=false;
     const api=async(route,method,body,headers={})=>{
@@ -301,11 +303,23 @@ try {
     const json=(route,data)=>api(route,'POST',JSON.stringify(data),{'Content-Type':'application/json'});
     channel.port1.onmessage=async event=>{
       if (event.data==='ready') return;
-      const {command,serial,draft,id,owner,usePicked}=JSON.parse(event.data);
+      const {command,serial,draft,id,owner,usePicked,keep}=JSON.parse(event.data);
       const reply=data=>channel.port1.postMessage(JSON.stringify({serial,...data}));
       if (command==='status') {
         return reply({busy,info,canResume:retained?.queueId===id&&retained?.owner===owner});
       }
+      if (command==='pick-folder') {
+        const name=['手机巡检目录','另一处目录','选错的目录'][folderPicks++];
+        window.retainedFolderPicks=keep;
+        folderSelection={id,name,files:[{
+          name:'记录.txt',folder:name+'/当日记录',size:16,lastModified:1
+        }],skipped:folderPicks===1?['手机巡检目录/程序.exe · 格式不支持']:[],skippedCount:folderPicks===1?1:0};
+        reply({opened:true});
+        setTimeout(()=>dispatchEvent(new Event('palm-work-folder-ready')),50);
+        return;
+      }
+      if (command==='folder-result') return reply({selection:folderSelection?.id===id?folderSelection:null});
+      if (command!=='start') return reply({});
       if (window.rejectNextNativeStart) {
         window.rejectNextNativeStart=false;
         return reply({accepted:false,reason:'foreground'});
@@ -319,23 +333,27 @@ try {
       const data=new TextEncoder().encode('background-files');
       const hash=await crypto.subtle.digest('SHA-256',data);
       const signature=[...new Uint8Array(hash)].map(value=>value.toString(16).padStart(2,'0')).join('');
-      const file=draft.files[0];
-      const route='materials/transfers/'+file.id;
       if (window.nativeResumeStarts.length===1) {
+        const file=draft.files[0];
+        const route='materials/transfers/'+file.id;
         await json(route,{name:file.name,size:file.size,signature});
         await api(route,'POST',data.slice(0,5),{'Content-Type':'application/offset+octet-stream','Upload-Offset':'0'});
         busy=false;
         info={id:draft.queueId,state:'failed',message:'模拟网络中断，已传进度保留。'};
         return;
       }
-      if (usePicked) await json(route,{name:file.name,size:file.size,signature});
-      const {transfer}=await api(route,'GET');
-      if (transfer.reused) window.nativeReuse=true;
-      else await api(route,'POST',data.slice(transfer.offset),{
-        'Content-Type':'application/offset+octet-stream','Upload-Offset':String(transfer.offset)
-      });
+      for (const file of draft.files) {
+        const route='materials/transfers/'+file.id;
+        if (usePicked) await json(route,{name:file.name,size:file.size,signature,folder:file.folder});
+        const {transfer}=await api(route,'GET');
+        if (transfer.reused) window.nativeReuse=true;
+        else await api(route,'POST',data.slice(transfer.offset),{
+          'Content-Type':'application/offset+octet-stream','Upload-Offset':String(transfer.offset)
+        });
+      }
+      if (draft.folderPickIds) window.startedFolderPicks=draft.folderPickIds;
       await json('materials/transfer-queue/'+draft.queueId,{
-        ids:[file.id],first:0,record_id:null,metadata:draft.metadata
+        ids:draft.files.map(file=>file.id),first:0,record_id:null,metadata:draft.metadata
       });
       busy=false;
       info={id:draft.queueId,state:'queued'};
@@ -379,6 +397,25 @@ try {
   assert.deepEqual(await nativePage.evaluate(()=>window.nativeResumeStarts),[true,false,true]);
   await nativePage.locator('#material-background-status').getByText(/1 份复用已有原件，免传/).waitFor();
   assert.equal(await nativePage.evaluate(()=>window.nativeReuse),true);
+  await nativePage.locator('#material-add').click();
+  await nativePage.getByRole('button',{name:'选择本地文件夹'}).click();
+  await nativePage.getByText('有 1 份文件无法上传',{exact:true}).click();
+  await nativePage.getByText(/程序.exe · 格式不支持/).waitFor();
+  await nativePage.locator('#material-selected').getByText('手机巡检目录/当日记录',{exact:true}).waitFor();
+  assert.equal(await nativePage.locator('#material-title').inputValue(),'手机巡检目录');
+  await nativePage.getByRole('button',{name:'再选一个文件夹'}).click();
+  await nativePage.locator('#material-selected').getByText('另一处目录/当日记录',{exact:true}).waitFor();
+  await nativePage.getByRole('button',{name:'再选一个文件夹'}).click();
+  await nativePage.getByRole('button',{name:'移除文件夹 选错的目录'}).click();
+  await nativePage.getByRole('button',{name:'开始上传 · 2 份'}).click();
+  await nativePage.locator('#material-dialog').waitFor({state:'hidden'});
+  await nativePage.locator('#material-background-status').getByText(/保存完成 · 2\/2 份/).waitFor();
+  const folderProof=(await (await nativeContext.request.get(url+'/api/materials?'+new URLSearchParams({q:'手机巡检目录/当日记录'}))).json()).records[0];
+  assert.deepEqual(folderProof.files.map(file=>file.folder),['手机巡检目录/当日记录','另一处目录/当日记录']);
+  const picks=await nativePage.evaluate(()=>({sent:window.startedFolderPicks,kept:window.retainedFolderPicks}));
+  assert.equal(picks.kept.length,2);
+  assert.deepEqual(picks.sent,picks.kept);
+  assert.deepEqual(await nativePage.evaluate(()=>window.nativeResumeStarts),[true,false,true,true]);
   await nativeContext.close();
   assert.notEqual(owner,other);
   assert.deepEqual(errors,[]);

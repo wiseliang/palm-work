@@ -7,6 +7,12 @@ const MiB = 1024 ** 2;
 const chunkBytes = 2 * MiB;
 const retention = 24 * 60 * 60 * 1000;
 export const transferResource = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i;
+function uploadFolder(value) {
+  if (value == null || value === '') return '';
+  if (typeof value !== 'string' || value.length>400 || /[\u0000-\u001f\u007f\\]/.test(value) ||
+    value.split('/').some(part=>!part || part==='.' || part==='..')) fail(400,'附件目录无效');
+  return value;
+}
 export const transferPatch = req => ['PATCH','POST'].includes(req.method) &&
   /^\/(?:api\/)?materials\/transfers\/[a-f0-9-]{36}$/i.test(req.path) &&
   req.is('application/offset+octet-stream');
@@ -37,6 +43,9 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
   }
   if (!db.prepare('PRAGMA table_info(material_transfers)').all().some(column=>column.name==='reuse_ref')) {
     db.exec('ALTER TABLE material_transfers ADD COLUMN reuse_ref TEXT');
+  }
+  if (!db.prepare('PRAGMA table_info(material_transfers)').all().some(column=>column.name==='folder_path')) {
+    db.exec("ALTER TABLE material_transfers ADD COLUMN folder_path TEXT NOT NULL DEFAULT ''");
   }
   const reusable = db.prepare(`SELECT f.remote_ref FROM material_files f JOIN material_records r ON r.id=f.record_id
     WHERE f.sha256=? AND f.size=? AND f.storage='feishu' AND f.remote_ref IS NOT NULL AND r.user_id=?
@@ -107,6 +116,7 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
     const id = req.params.transfer;
     const {size,signature} = req.body;
     const {name,ext} = normalizeFile(req.body.name);
+    const folder = uploadFolder(req.body.folder);
     if (!transferResource.test(id) || typeof signature !== 'string' || !/^[a-f0-9]{64}$/.test(signature)) fail(400,'上传任务信息无效');
     const limits = limitsFor(req.user.id);
     if (limits.storage !== 'feishu') fail(409,'当前账号尚未开启飞书续传');
@@ -114,7 +124,7 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
     const found = lookup.get(id);
     if (found) {
       const transfer = own(req);
-      if (transfer.signature !== signature || transfer.name !== name || transfer.size !== size) fail(409,'重新选择的文件与原上传任务不同');
+      if (transfer.signature !== signature || transfer.name !== name || transfer.size !== size || transfer.folder_path !== folder) fail(409,'重新选择的文件与原上传任务不同');
       return res.json({transfer:details(transfer)});
     }
     const reuse = reusable.get(signature,size,req.user.id)?.remote_ref ?? null;
@@ -126,8 +136,8 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
       if (reserved.total+size > 1024 * MiB ||
           disk.bavail * disk.bsize < 768 * MiB + reserved.total + size) fail(507,'续传暂存空间不足，请稍后重试');
     }
-    db.prepare('INSERT INTO material_transfers(id,user_id,name,ext,size,signature,updated_at,reuse_ref) VALUES(?,?,?,?,?,?,?,?)')
-      .run(id,req.user.id,name,ext,size,signature,Date.now(),reuse);
+    db.prepare('INSERT INTO material_transfers(id,user_id,name,ext,size,signature,updated_at,reuse_ref,folder_path) VALUES(?,?,?,?,?,?,?,?,?)')
+      .run(id,req.user.id,name,ext,size,signature,Date.now(),reuse,folder);
     res.status(201).json({transfer:details(lookup.get(id))});
   });
   app.get(endpoint,(req,res)=>res.json({transfer:details(own(req))}));
@@ -188,7 +198,7 @@ export function installTransfers(app, db, dataDir, limitsFor, normalizeFile, sav
       }
       const result = await save({user:{id:user},params:{id:recordId??undefined}},{
         ...queueOptions,id:transfer.id,data,files:[{id:transfer.id,source,size:transfer.size,name:transfer.name,ext:transfer.ext,
-          sha256:transfer.signature,reuseRef:transfer.reuse_ref}]
+          sha256:transfer.signature,reuseRef:transfer.reuse_ref,folder_path:transfer.folder_path}]
       });
       if (!closed) {
         db.prepare('UPDATE material_transfers SET result_id=?,updated_at=? WHERE id=?').run(result.record.id,Date.now(),transfer.id);
