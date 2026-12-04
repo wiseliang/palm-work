@@ -130,7 +130,8 @@ test('整夹续传保留不同子目录的同名附件，复用原件并按目�
       assert.equal(sent.status,200);
     }
     const queue='materials/transfer-queue/'+randomUUID();
-    const queued=await owner.request(queue,{body:{ids,first:0,metadata:{title:'培训材料',occurred:'2026-02-01'}}});
+    const linkedFolder='https://fixture.feishu.cn/drive/folder/fldcTrainingNotes';
+    const queued=await owner.request(queue,{body:{ids,first:0,metadata:{title:'培训材料',occurred:'2026-02-01',drive_url:linkedFolder}}});
     assert.equal(queued.status,202);
     let job;
     for (let tries=0;tries<60;tries++) {
@@ -151,6 +152,37 @@ test('整夹续传保留不同子目录的同名附件，复用原件并按目�
     const names=execFileSync('/usr/bin/python3',['-c','import sys,zipfile; print("\\n".join(zipfile.ZipFile(sys.argv[1]).namelist()))',file],{encoding:'utf8'});
     assert.match(names,/培训\/上午\/01-笔记.txt/);
     assert.match(names,/培训\/下午\/02-笔记.txt/);
+    const other=client(service.base);
+    const otherUser=await other.register('other_folder_user');
+    assert.equal((await other.request('materials/export-jobs',{body:{recordId:job.recordId}})).status,404);
+    assert.equal((await owner.upload('其他资料',[['私有.txt',Buffer.from('not included')]])).status,201);
+    const submitted=await owner.request('materials/export-jobs',{body:{recordId:job.recordId}});
+    assert.equal(submitted.status,202);
+    const exportId=(await submitted.json()).job.id;
+    let pack;
+    for (let tries=0;tries<60;tries++) {
+      const {jobs}=await (await owner.request('materials/export-jobs?includeRecords=1')).json();
+      pack=jobs.find(entry=>entry.id===exportId);
+      if (['ready','failed'].includes(pack.state)) break;
+      await new Promise(resolve=>setTimeout(resolve,50));
+    }
+    assert.equal(pack.state,'ready',pack.error);
+    assert.equal(pack.format,'record');
+    assert.equal(pack.title,'培训材料');
+    assert.deepEqual((await (await owner.request('materials/export-jobs')).json()).jobs,[]);
+    const downloadPath='materials/export-jobs/'+exportId+'/download?account=';
+    assert.equal((await other.request(downloadPath+encodeURIComponent(otherUser))).status,404);
+    const recordZip=await owner.request(downloadPath+encodeURIComponent(user));
+    assert.equal(recordZip.status,200);
+    assert.ok(recordZip.headers.get('content-disposition').includes(encodeURIComponent('培训材料.zip')));
+    writeFileSync(file,Buffer.from(await recordZip.arrayBuffer()));
+    const packaged=JSON.parse(execFileSync('/usr/bin/python3',['-c',
+      'import json,sys,zipfile; z=zipfile.ZipFile(sys.argv[1]); print(json.dumps({n:z.read(n).decode() for n in z.namelist()}))',file],{encoding:'utf8'}));
+    assert.equal(packaged['原始附件/培训/上午/笔记.txt'],bytes.toString());
+    assert.equal(packaged['原始附件/培训/下午/笔记.txt'],bytes.toString());
+    assert.ok(packaged['资料说明.txt'].includes('培训材料'));
+    assert.ok(packaged['飞书原件链接.txt'].includes(linkedFolder));
+    assert.equal(Object.keys(packaged).length,4);
   } finally {
     await service.close();
     rmSync(dir,{recursive:true,force:true});

@@ -137,6 +137,16 @@ image.save(sys.argv[1])
   await page.locator('.material-record').click();
   await page.getByRole('dialog', {name:'资料详情'}).waitFor();
   assert.ok((await page.locator('#material-detail-body').textContent()).includes('本地'));
+  await page.getByRole('button',{name:'打包下载 ZIP',exact:true}).click();
+  const downloadDialog=page.getByRole('dialog',{name:'导出任务'});
+  await downloadDialog.waitFor();
+  const recordZip=page.waitForEvent('download');
+  await downloadDialog.getByRole('link',{name:'保存资料 ZIP',exact:true}).click();
+  const singleDownload=await recordZip;
+  assert.equal(singleDownload.suggestedFilename(),record.title+'.zip');
+  assert.equal(await singleDownload.failure(),null);
+  await downloadDialog.locator('.form-actions [data-close]').click();
+  await page.locator('.material-record').click();
   await page.getByRole('button', {name:'预览', exact:true}).click();
   await page.getByRole('dialog', {name:'附件预览'}).waitFor();
   await page.locator('#material-preview-body img').evaluate(img => img.decode());

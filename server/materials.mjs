@@ -10,7 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Busboy from 'busboy';
 import { date, fail, today } from './store.mjs';
-import { installTransfers } from './material-transfers.mjs';
+import { installTransfers, transferResource } from './material-transfers.mjs';
 import { installDriveLinks } from './material-drive-links.mjs';
 import { installExportJobs } from './material-export-jobs.mjs';
 import { installTextSearch, textMatch, recognitionFormats } from './material-text-search.mjs';
@@ -1094,6 +1094,21 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     return {query,year,records};
   }
 
+  function selectExportJob(raw, user) {
+    if (raw.recordId === undefined) return selectExport(raw,user);
+    if (typeof raw.recordId !== 'string' || !transferResource.test(raw.recordId)) fail(400,'资料编号无效');
+    const record = own(raw.recordId,user);
+    if (backupQueue.get(record.id,user).remaining) fail(409,'附件仍在备份，保存完成后即可打包');
+    const linkedEntries=db.prepare(`SELECT count(*) AS n FROM (
+      SELECT 1 FROM material_drive_files x JOIN material_drive_links l ON l.id=x.link_id
+      WHERE l.record_id=? LIMIT 20001)`).get(record.id).n;
+    if (linkedEntries>20000) fail(413,'关联原件清单超过 20,000 项');
+    const query = {recordId:record.id,format:'record',title:cleanName(record.title)||'工作资料'};
+    return {query,year:record.occurred.slice(0,4),records:[{
+      ...record,files:filesFor.all(record.id),externalLinks:driveLinks.exportLinks(record.id)
+    }]};
+  }
+
   async function buildArchive(year, records, dir, signal, progress = () => {}, format = 'full') {
     if (format==='light') {
       const invocation=spawn('/usr/bin/python3',[exporter,dir,'--light'],{signal});
@@ -1128,10 +1143,10 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
       }
     }
     const output = path.join(dir, 'annual.zip');
-    const invocation = spawn('/usr/bin/python3', [exporter, dir, '--fetch'], {signal});
+    const invocation = spawn('/usr/bin/python3', [exporter, dir, '--fetch', ...(format==='record'?['--record']:[])], {signal});
     const finished = new Promise((resolve, reject) => {
       invocation.once('error', reject);
-      invocation.once('close', code => code === 0 ? resolve() : reject(new Error('年度包生成失败')));
+      invocation.once('close', code => code === 0 ? resolve() : reject(new Error('资料包生成失败')));
       invocation.stdin.on('error', reject);
     });
     invocation.stderr.resume();
@@ -1164,7 +1179,7 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     } catch (error) {
       invocation.kill();
       await Promise.allSettled([copying, finished]);
-      if (signal.aborted) throw new MaterialCloudError(503, '年度包读取已中断，请重试');
+      if (signal.aborted) throw new MaterialCloudError(503, '资料包读取已中断，请重试');
       throw error;
     }
     if (failed.length) throw new MaterialCloudError(502,
@@ -1258,6 +1273,6 @@ export function installMaterials(app, db, store, dataDir, cloud, publicUrl) {
     });
     res.json({organized:items.length});
   });
-  const closeExports = installExportJobs(app,db,dataDir,selectExport,buildArchive);
+  const closeExports = installExportJobs(app,db,dataDir,selectExportJob,buildArchive);
   return () => {closeTranscripts();textSearch.close();transfers.close();closeExports();driveLinks.close();};
 }

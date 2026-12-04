@@ -19,8 +19,11 @@ export function installExportJobs(app, db, dataDir, selectRecords, buildArchive)
     UPDATE material_export_jobs SET state='queued', processed=0 WHERE state='running';
   `);
   const filename = id => path.join(root, id + '.zip');
-  const publicJob = ({id,year,state,error,processed,total,created_at,finished_at,query}) =>
-    ({id,year,state,error,processed,total,format:JSON.parse(query).format??'full',createdAt:created_at, expiresAt:finished_at ? finished_at + retention : null});
+  const publicJob = ({id,year,state,error,processed,total,created_at,finished_at,query}) => {
+    const {format='full',title} = JSON.parse(query);
+    return {id,year,state,error,processed,total,format,...(format==='record'?{title}:{}),
+      createdAt:created_at,expiresAt:finished_at ? finished_at+retention : null};
+  };
   const own = (id, user) => {
     const job = db.prepare('SELECT * FROM material_export_jobs WHERE id=? AND user_id=?').get(id, user);
     if (!job) fail(404, '找不到这个导出任务');
@@ -72,7 +75,7 @@ export function installExportJobs(app, db, dataDir, selectRecords, buildArchive)
       db.prepare("UPDATE material_export_jobs SET state='ready',processed=total,finished_at=? WHERE id=?").run(Date.now(),job.id);
     } catch (error) {
       if (!closed) db.prepare("UPDATE material_export_jobs SET state='failed',error=?,finished_at=? WHERE id=?").run(
-        error.publicMessage || error.status < 500 ? error.message : '年度资料包生成失败，请稍后重试',Date.now(),job.id);
+        error.publicMessage || error.status < 500 ? error.message : '资料包生成失败，请稍后重试',Date.now(),job.id);
     } finally {
       if (dir) remove(dir);
       active = null;
@@ -89,7 +92,9 @@ export function installExportJobs(app, db, dataDir, selectRecords, buildArchive)
   const maintenance = setInterval(tick,30_000).unref();
   setImmediate(tick).unref();
   app.get('/api/materials/export-jobs', (req,res) => {
-    const rows = db.prepare('SELECT * FROM material_export_jobs WHERE user_id=? ORDER BY created_at DESC,id LIMIT 12').all(req.user.id);
+    const rows = db.prepare(`SELECT * FROM material_export_jobs WHERE user_id=?
+      AND (? OR json_extract(query,'$.format') IS NOT 'record') ORDER BY created_at DESC,id LIMIT 12`)
+      .all(req.user.id,req.query.includeRecords==='1'?1:0);
     res.json({jobs:rows.map(publicJob)});
   });
   app.post('/api/materials/export-jobs', (req,res) => {
@@ -109,9 +114,12 @@ export function installExportJobs(app, db, dataDir, selectRecords, buildArchive)
   app.get('/api/materials/export-jobs/:id/download', (req,res,next) => {
     if (req.query.account !== req.user.id) fail(409,'账号已切换，请重新打开导出');
     const job = own(req.params.id,req.user.id);
-    if (job.state !== 'ready') fail(409,'年度资料包还未生成');
+    if (job.state !== 'ready') fail(409,'资料包还未生成');
     if (job.finished_at + retention <= Date.now() || !statSync(filename(job.id), {throwIfNoEntry:false})) fail(410,'资料包已过期，请重新生成');
-    res.download(filename(job.id),job.year+(JSON.parse(job.query).format==='light'?'年度工作资料轻量包.zip':'年度工作资料包.zip'),err=>{if(err)next(err);});
+    const {format,title} = JSON.parse(job.query);
+    const name = format==='record' ? title+'.zip'
+      : job.year+(format==='light'?'年度工作资料轻量包.zip':'年度工作资料包.zip');
+    res.download(filename(job.id),name,err=>{if(err)next(err);});
   });
   return () => {
     closed = true;

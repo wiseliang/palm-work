@@ -992,6 +992,31 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       body.append(matches);
     }
     body.append(node('h3','附件'));
+    const packageButton = node('button','打包下载 ZIP','quiet outline');
+    packageButton.type = 'button';
+    packageButton.disabled = Boolean(item.backup?.pending);
+    const packageStatus = node('p','','muted small');
+    packageStatus.setAttribute('role','status');
+    if (packageButton.disabled) packageStatus.textContent = '等附件备份完成后即可打包。';
+    packageButton.onclick = async () => {
+      packageButton.disabled = true;
+      packageStatus.textContent = '正在提交打包任务…';
+      const active = () => currentDetail===item && account()===owner && detailsDialog.open;
+      try {
+        await api('materials/export-jobs',{method:'POST',body:{recordId:item.id}});
+        if (!active()) return;
+        detailsDialog.close();
+        openAnnual(null);
+        $('annual-status').textContent = '已提交打包任务，生成后可保存 ZIP。';
+      } catch (error) {
+        if (active()) packageStatus.textContent = error.message;
+      } finally {
+        if (active()) packageButton.disabled = false;
+      }
+    };
+    const packageActions = node('div','','button-row');
+    packageActions.append(packageButton,packageStatus);
+    body.append(packageActions);
     const pictures=item.files.filter(file=>file.preview).slice(0,12);
     if(pictures.length>1)body.append(photoGallery(pictures));
     body.append(item.files.length ? attachments : node('p', '暂无上传附件', 'muted'),renderDriveLinks(item,owner));
@@ -1010,10 +1035,12 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
 
   function openAnnual(query) {
     resetAnnual();
+    $('annual-title').textContent = query ? '导出年度资料包' : '导出任务';
     const scope = $('annual-scope');
     const button = $('annual-generate');
     const format = $('annual-package-format');
     format.hidden = !query;
+    $('annual-scope-help').hidden = !query;
     $('annual-light').checked = true;
     button.hidden = !query;
     $('annual-scope').hidden = !query;
@@ -1050,20 +1077,23 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   async function refreshAnnual(request) {
     clearTimeout(annualPoll);
     try {
-      const {jobs} = await api('materials/export-jobs');
+      const {jobs} = await api('materials/export-jobs?includeRecords=1');
       if (request !== annualRevision || !annualDialog.open) return;
       const state = {queued:'排队中',running:'生成中',ready:'已完成',failed:'生成失败'};
       const rows = jobs.map(job => {
         const row = node('li','','attachment-row');
         const text = node('span','','attachment-info');
         const label = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}).format(job.createdAt);
-        text.append(node('strong',job.year+(job.format==='light'?' 年轻量包 · ':' 年原件包 · ')+label),
+        const name = job.format==='record' ? job.title+' · 资料包'
+          : job.year+(job.format==='light'?' 年轻量包':' 年原件包');
+        text.append(node('strong',name+' · '+label),
           node('small',job.error || state[job.state] + (job.state==='running' && job.total ? ' · '+job.processed+'/'+job.total+' 份附件' : '')));
         row.append(text);
         if (job.state==='ready') {
-          const link = node('a','保存年度 ZIP','quiet outline');
+          const link = node('a',job.format==='record'?'保存资料 ZIP':'保存年度 ZIP','quiet outline');
           link.href = 'api/materials/export-jobs/'+encodeURIComponent(job.id)+'/download?'+new URLSearchParams({account:account()});
-          link.download = job.year+(job.format==='light'?'年度工作资料轻量包.zip':'年度工作资料包.zip');
+          link.download = job.format==='record' ? job.title+'.zip'
+            : job.year+(job.format==='light'?'年度工作资料轻量包.zip':'年度工作资料包.zip');
           row.append(link);
         }
         return row;

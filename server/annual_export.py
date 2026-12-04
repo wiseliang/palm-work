@@ -191,6 +191,43 @@ def write_package(directory, year, records, fetch=None, light=False):
         bundle.writestr('使用说明.txt', instructions + '年度归属以工作发生日期为准。成果说明来自录入记录。\n')
 
 
+def write_record_package(directory, record, fetch):
+    summary = [
+        plain(record['title']), '', '工作日期  ' + plain(record['occurred']),
+        '项目  ' + (plain(record['project']) or '待整理'), '',
+        '成果说明', plain(record['outcome']) or '暂无成果说明'
+    ]
+    with ZipFile(directory / 'annual.zip', 'w', compression=ZIP_STORED, allowZip64=True) as bundle:
+        bundle.writestr('资料说明.txt', '\n'.join(summary) + '\n')
+        external = record.get('externalLinks', [])
+        if external:
+            links = ['关联的飞书原件需在飞书中打开。', '']
+            for item in external:
+                url = external_url(item.get('url'))
+                if url:
+                    links.extend([plain(item.get('name', '')), plain(item.get('status', '')), url, ''])
+            bundle.writestr('飞书原件链接.txt', '\n'.join(links))
+        entries = set()
+        for file in record['files']:
+            parts = [filename(part) for part in file.get('folder', '').split('/') if part]
+            prefix = '/'.join(['原始附件', *parts]) + '/'
+            stem = filename(Path(file['name']).stem)
+            ext = file['ext']
+            destination = prefix + stem + ext
+            duplicate = 2
+            while destination.casefold() in entries:
+                destination = f'{prefix}{stem} ({duplicate}){ext}'
+                duplicate += 1
+            entries.add(destination.casefold())
+            remote = file.get('storage') == 'feishu'
+            if remote and not fetch(file['id']):
+                continue
+            source = directory / 'files' / file['id']
+            bundle.write(source, destination)
+            if remote:
+                source.unlink()
+
+
 if __name__ == '__main__':
     fetch_mode = '--fetch' in sys.argv[2:]
     data = json.loads(sys.stdin.readline()) if fetch_mode else json.load(sys.stdin)
@@ -199,4 +236,7 @@ if __name__ == '__main__':
         print(identifier, flush=True)
         return sys.stdin.readline().strip() == 'ok'
 
-    write_package(Path(sys.argv[1]),data['year'],data['records'],request_source if fetch_mode else None,light='--light' in sys.argv[2:])
+    if '--record' in sys.argv[2:]:
+        write_record_package(Path(sys.argv[1]),data['records'][0],request_source)
+    else:
+        write_package(Path(sys.argv[1]),data['year'],data['records'],request_source if fetch_mode else None,light='--light' in sys.argv[2:])
