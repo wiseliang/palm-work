@@ -279,7 +279,7 @@ try {
   assert.deepEqual(queuedLinks.map(link=>link.url),['https://workshop.feishu.cn/drive/folder/fldcSitePhotos']);
   assert.equal(files.size,79);
   const nativeContext=await browser.newContext({
-    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.13.4'
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.13.5'
   });
   await register(nativeContext,'native_uploader');
   const nativePage=await nativeContext.newPage();
@@ -321,8 +321,9 @@ try {
       if (command==='folder-result') return reply({selection:folderSelection?.id===id?folderSelection:null});
       if (command!=='start') return reply({});
       if (window.rejectNextNativeStart) {
+        const reason=typeof window.rejectNextNativeStart==='string'?window.rejectNextNativeStart:'foreground';
         window.rejectNextNativeStart=false;
-        return reply({accepted:false,reason:'foreground'});
+        return reply({accepted:false,reason});
       }
       window.nativeResumeStarts.push(usePicked);
       if (usePicked) retained=draft;
@@ -418,7 +419,10 @@ try {
     name:'更换后的照片.png',mimeType:'image/png',buffer:Buffer.from('background-files')
   });
   await nativePage.locator('#material-selected').getByText('另一处目录/当日记录',{exact:true}).waitFor();
+  await nativePage.evaluate(()=>{window.rejectNextNativeStart='service-permission';});
   await nativePage.getByRole('button',{name:'开始上传 · 3 份'}).click();
+  await nativePage.getByText(/Android 拒绝启动上传服务/).waitFor();
+  await nativePage.getByRole('button',{name:'继续上传',exact:true}).click();
   await nativePage.locator('#material-dialog').waitFor({state:'hidden'});
   await nativePage.locator('#material-background-status').getByText(/保存完成 · 3\/3 份/).waitFor();
   const folderProof=(await (await nativeContext.request.get(url+'/api/materials?'+new URLSearchParams({q:'手机巡检目录/当日记录'}))).json()).records[0];

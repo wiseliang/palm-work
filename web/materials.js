@@ -1847,6 +1847,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
           const reasons={
             foreground:'请保持工作簿在前台，再点「继续上传」。',
             busy:'Android 正在结束上一批上传，请稍后点「继续上传」。',
+            'selection-size':'系统无法一次启动这么多附件。可结束本批，再分几批添加到同一条资料。',
+            'service-permission':'Android 拒绝启动上传服务。已传进度保留，请返回应用后点「继续上传」。',
             selection:'Android 暂时无法读取这批附件，请重新选择原文件后续传。'
           };
           throw Error(reasons[result?.reason]??'Android 后台服务启动失败。请重新打开工作簿并继续上传。');

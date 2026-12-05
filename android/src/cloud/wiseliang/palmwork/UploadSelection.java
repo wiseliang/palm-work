@@ -28,12 +28,6 @@ final class UploadSelection {
         return decode(preferences.getString("documents",""));
     }
 
-    static synchronized Uri[] availableGrants(Context context, String id, String owner, Uri[] documents) {
-        SharedPreferences preferences=store(context);
-        if (!id.equals(preferences.getString("id","")) || !owner.equals(preferences.getString("owner",""))) return documents;
-        return grants(preferences,documents);
-    }
-
     private static Uri[] grants(SharedPreferences preferences, Uri[] documents) {
         Uri[] current=decode(preferences.getString("grants",""));
         if (current!=null) return current;

@@ -1,4 +1,4 @@
-import { setupMaterials, nativeRequest } from './materials.js?v=1.13.4';
+import { setupMaterials, nativeRequest } from './materials.js?v=1.13.5';
 const $=s=>document.querySelector(s);
 const androidVersion = navigator.userAgent.match(/\bPalmWork\/([0-9.]+)/)?.[1];
 const [androidMajor,androidMinor]=(androidVersion??'').split('.').map(Number);

@@ -46,7 +46,7 @@ public final class AttachmentUploadService extends Service {
         try {latest=new JSONObject().put("id",id).put("state","running").put("message","正在启动后台上传").put("percent",-1).toString();}
         catch (Exception ignored) {}
     }
-    static void abandonStartup() {startupUntil=0;}
+    static void abandonStartup() {startupUntil=0;latest="{}";}
 
     @Override public IBinder onBind(Intent intent) { return null; }
 
@@ -96,6 +96,7 @@ public final class AttachmentUploadService extends Service {
             if (Build.VERSION.SDK_INT >= 29) startForeground(NOTIFICATION, initial, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC);
             else startForeground(NOTIFICATION,initial);
         } catch (RuntimeException error) {
+            android.util.Log.w("PalmWorkUpload","Foreground notification rejected: "+error.getClass().getSimpleName());
             stopSelf(startId);
             busy=false;
             try {report(new JSONObject(spec).optString("queueId"),"failed","Android 暂时无法启动后台上传",0,0,-1);} catch (Exception ignored) {}

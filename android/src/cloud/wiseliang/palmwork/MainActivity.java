@@ -578,18 +578,20 @@ public final class MainActivity extends Activity {
                     grants=selectedGrants.toArray(new Uri[0]);
                 } else {
                     documents=usePicked?chosenDocuments:UploadSelection.available(this,id,owner);
-                    grants=usePicked||documents==null ? documents : UploadSelection.availableGrants(this,id,owner,documents);
+                    grants=documents;
                 }
                 String reason=null;
                 if (!resumed) reason="foreground";
                 else if (AttachmentUploadService.isBusy()) reason="busy";
                 else if (documents==null||count!=documents.length||count<1||count>200||id.isEmpty()||owner.isEmpty()) {
                     reason="selection";
-                } else if (!startAttachmentUpload(draft,documents,usePicked,grants)) reason="service";
-                else if (usePicked) {
-                    chosenDocuments=null;
-                    pickedFolders.clear();
-                    folderResult=null;
+                } else {
+                    reason=startAttachmentUpload(draft,documents,usePicked,grants);
+                    if (reason==null && usePicked) {
+                        chosenDocuments=null;
+                        pickedFolders.clear();
+                        folderResult=null;
+                    }
                 }
                 answer.put("accepted",reason==null);
                 if (reason!=null) answer.put("reason",reason);
@@ -608,37 +610,35 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked,Uri[] grants) {
+    private String startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked,Uri[] grants) {
         String[] urls=new String[documents.length];
-        ClipData clip=ClipData.newRawUri("附件",grants[0]);
         for (int index=0; index<documents.length; index++) {
             urls[index]=documents[index].toString();
         }
-        for (int index=1; index<grants.length; index++) clip.addItem(new ClipData.Item(grants[index]));
+        // The service shares this app's UID. Keep each picker grant in that
+        // UID instead of requesting a prefix grant for every URI in a mixed batch.
+        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents,grants);
+        draft.remove("folderPickIds");
+        draft.remove("looseFileCount");
         Intent upload=new Intent(this,AttachmentUploadService.class).putExtra("upload",draft.toString()).putExtra("documents",urls);
-        upload.setClipData(clip);
-        upload.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        for (Uri grant:grants) {
-            if (!grant.getPathSegments().isEmpty() && "tree".equals(grant.getPathSegments().get(0))) {
-                upload.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
-                break;
-            }
-        }
         AttachmentUploadService.starting(draft.optString("queueId"));
         try {
             if (Build.VERSION.SDK_INT>=26) startForegroundService(upload); else startService(upload);
         } catch (RuntimeException error) {
             AttachmentUploadService.abandonStartup();
-            return false;
+            String kind=error.getClass().getSimpleName();
+            android.util.Log.w("PalmWorkUpload","Service start rejected: "+kind);
+            if ("ForegroundServiceStartNotAllowedException".equals(kind)) return "foreground";
+            if (error.getCause() instanceof android.os.TransactionTooLargeException) return "selection-size";
+            return error instanceof SecurityException ? "service-permission" : "service";
         }
-        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents,grants);
         if (Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED
                 && !getPreferences(MODE_PRIVATE).getBoolean("attachment_notice_requested",false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("attachment_notice_requested",true).apply();
             try {requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"},29);}
             catch (RuntimeException ignored) {}
         }
-        return true;
+        return null;
     }
 
     static Uri[] selectedDocumentUris(int result, Intent data) {
