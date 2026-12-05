@@ -241,7 +241,7 @@
       <ul id="partner-links" class="partner-links"></ul>
     </section>
     <section class="dialog-section"><h3>导出任务</h3><button id="material-export-jobs" class="quiet outline" type="button">查看导出任务</button></section>
-    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.13.3 · 日期按北京时间</p>
+    <section class="dialog-section"><h3>账号与帮助</h3><div class="button-row"><button id="change-password" class="quiet">修改账号密码</button><button id="logout-button" class="quiet danger">退出登录</button></div><div class="button-row help-links"><a href="release/">Android 发布页</a><a href="release/guide.html">图文指南</a></div></section><p class="muted small version-caption">掌心工作簿 1.13.4 · 日期按北京时间</p>
     </main>
   </div>
   <dialog id="partner-update-dialog" aria-labelledby="partner-update-title">
@@ -391,8 +391,12 @@
   </dialog>
   <dialog id="material-detail-dialog" aria-labelledby="material-detail-title">
     <div class="dialog-heading"><h2 id="material-detail-title">资料详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
+    <div class="button-row">
+      <button id="material-package-download" class="primary" type="button" aria-describedby="material-package-status">打包下载 ZIP</button>
+      <button id="material-edit" class="quiet outline" type="button">编辑资料</button>
+    </div>
+    <p id="material-package-status" class="muted small" role="status" hidden></p>
     <div id="material-detail-body"></div>
-    <div class="form-actions"><button id="material-edit" class="primary" type="button">编辑资料</button></div>
   </dialog>
   <dialog id="material-transcript-dialog" aria-labelledby="material-transcript-title">
     <div class="dialog-heading"><h2 id="material-transcript-title">录音转写</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div>
@@ -509,5 +513,5 @@
     <p class="recovery-note">可以直接继续，工作记录会照常保存在服务器。忘记密码且没有恢复码时，请联系维护者。</p>
   </dialog>
   <dialog id="detail-dialog"><div class="dialog-heading"><h2>事项详情</h2><button type="button" class="icon-button" data-close aria-label="关闭">×</button></div><div id="detail-body"></div></dialog>
-  <div id="toast" hidden><span id="toast-message" role="status"></span><button id="toast-action" class="quiet" type="button" hidden>查看归档</button></div><script type="module" src="app.js"></script>
+  <div id="toast" hidden><span id="toast-message" role="status"></span><button id="toast-action" class="quiet" type="button" hidden>查看归档</button></div><script type="module" src="app.js?v=1.13.4"></script>
 </body></html>

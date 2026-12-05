@@ -279,7 +279,7 @@ try {
   assert.deepEqual(queuedLinks.map(link=>link.url),['https://workshop.feishu.cn/drive/folder/fldcSitePhotos']);
   assert.equal(files.size,79);
   const nativeContext=await browser.newContext({
-    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.13.1'
+    viewport:{width:393,height:852},isMobile:true,hasTouch:true,userAgent:'Chromium PalmWork/1.13.4'
   });
   await register(nativeContext,'native_uploader');
   const nativePage=await nativeContext.newPage();
@@ -351,7 +351,10 @@ try {
           'Content-Type':'application/offset+octet-stream','Upload-Offset':String(transfer.offset)
         });
       }
-      if (draft.folderPickIds) window.startedFolderPicks=draft.folderPickIds;
+      if (draft.folderPickIds) {
+        window.startedFolderPicks=draft.folderPickIds;
+        window.startedLooseFiles=draft.looseFileCount;
+      }
       await json('materials/transfer-queue/'+draft.queueId,{
         ids:draft.files.map(file=>file.id),first:0,record_id:null,metadata:draft.metadata
       });
@@ -398,23 +401,33 @@ try {
   await nativePage.locator('#material-background-status').getByText(/1 份复用已有原件，免传/).waitFor();
   assert.equal(await nativePage.evaluate(()=>window.nativeReuse),true);
   await nativePage.locator('#material-add').click();
+  await nativePage.locator('#material-files').setInputFiles({
+    name:'单选照片.png',mimeType:'image/png',buffer:Buffer.from('background-files')
+  });
   await nativePage.getByRole('button',{name:'选择本地文件夹'}).click();
   await nativePage.getByText('有 1 份文件无法上传',{exact:true}).click();
   await nativePage.getByText(/程序.exe · 格式不支持/).waitFor();
   await nativePage.locator('#material-selected').getByText('手机巡检目录/当日记录',{exact:true}).waitFor();
+  await nativePage.locator('#material-selected').getByText('单选照片.png',{exact:true}).waitFor();
   assert.equal(await nativePage.locator('#material-title').inputValue(),'手机巡检目录');
   await nativePage.getByRole('button',{name:'再选一个文件夹'}).click();
   await nativePage.locator('#material-selected').getByText('另一处目录/当日记录',{exact:true}).waitFor();
   await nativePage.getByRole('button',{name:'再选一个文件夹'}).click();
   await nativePage.getByRole('button',{name:'移除文件夹 选错的目录'}).click();
-  await nativePage.getByRole('button',{name:'开始上传 · 2 份'}).click();
+  await nativePage.locator('#material-files').setInputFiles({
+    name:'更换后的照片.png',mimeType:'image/png',buffer:Buffer.from('background-files')
+  });
+  await nativePage.locator('#material-selected').getByText('另一处目录/当日记录',{exact:true}).waitFor();
+  await nativePage.getByRole('button',{name:'开始上传 · 3 份'}).click();
   await nativePage.locator('#material-dialog').waitFor({state:'hidden'});
-  await nativePage.locator('#material-background-status').getByText(/保存完成 · 2\/2 份/).waitFor();
+  await nativePage.locator('#material-background-status').getByText(/保存完成 · 3\/3 份/).waitFor();
   const folderProof=(await (await nativeContext.request.get(url+'/api/materials?'+new URLSearchParams({q:'手机巡检目录/当日记录'}))).json()).records[0];
-  assert.deepEqual(folderProof.files.map(file=>file.folder),['手机巡检目录/当日记录','另一处目录/当日记录']);
-  const picks=await nativePage.evaluate(()=>({sent:window.startedFolderPicks,kept:window.retainedFolderPicks}));
+  assert.deepEqual(folderProof.files.map(file=>file.folder),['手机巡检目录/当日记录','另一处目录/当日记录',undefined]);
+  assert.equal(folderProof.files[2].name,'更换后的照片.png');
+  const picks=await nativePage.evaluate(()=>({sent:window.startedFolderPicks,kept:window.retainedFolderPicks,loose:window.startedLooseFiles}));
   assert.equal(picks.kept.length,2);
   assert.deepEqual(picks.sent,picks.kept);
+  assert.equal(picks.loose,1);
   assert.deepEqual(await nativePage.evaluate(()=>window.nativeResumeStarts),[true,false,true,true]);
   await nativeContext.close();
   assert.notEqual(owner,other);

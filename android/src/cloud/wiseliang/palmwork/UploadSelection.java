@@ -28,30 +28,30 @@ final class UploadSelection {
         return decode(preferences.getString("documents",""));
     }
 
-    static synchronized Uri[] availableTrees(Context context, String id, String owner) {
+    static synchronized Uri[] availableGrants(Context context, String id, String owner, Uri[] documents) {
         SharedPreferences preferences=store(context);
-        if (!id.equals(preferences.getString("id","")) || !owner.equals(preferences.getString("owner",""))) return new Uri[0];
-        return trees(preferences);
+        if (!id.equals(preferences.getString("id","")) || !owner.equals(preferences.getString("owner",""))) return documents;
+        return grants(preferences,documents);
     }
 
-    private static Uri[] trees(SharedPreferences preferences) {
+    private static Uri[] grants(SharedPreferences preferences, Uri[] documents) {
+        Uri[] current=decode(preferences.getString("grants",""));
+        if (current!=null) return current;
         Uri[] trees=decode(preferences.getString("trees",""));
         if (trees!=null) return trees;
         String legacy=preferences.getString("tree","");
-        return legacy.isEmpty()?new Uri[0]:new Uri[]{Uri.parse(legacy)};
+        return legacy.isEmpty()?documents:new Uri[]{Uri.parse(legacy)};
     }
 
-    static synchronized void remember(Context context,String id,String owner,Uri[] documents,Uri[] roots) {
+    static synchronized void remember(Context context,String id,String owner,Uri[] documents,Uri[] grants) {
         SharedPreferences preferences=store(context);
-        Uri[] previous=trees(preferences);
-        if (previous.length==0) previous=decode(preferences.getString("documents",""));
-        Uri[] grants=roots.length==0?documents:roots;
+        Uri[] previous=grants(preferences,decode(preferences.getString("documents","")));
         for (Uri uri:grants) persist(context,uri);
         if (previous!=null) for (Uri uri:previous) {
             if (!Arrays.asList(grants).contains(uri)) release(context,new Uri[]{uri});
         }
         preferences.edit().putString("id",id).putString("owner",owner).putString("documents",encode(documents))
-            .remove("tree").putString("trees",encode(roots))
+            .remove("tree").remove("trees").putString("grants",encode(grants))
             .putLong("updated",System.currentTimeMillis()).apply();
     }
 
@@ -59,9 +59,8 @@ final class UploadSelection {
         SharedPreferences preferences=store(context);
         if (!id.equals(preferences.getString("id",""))) return;
         Uri[] documents=decode(preferences.getString("documents",""));
-        Uri[] roots=trees(preferences);
-        if (roots.length>0) release(context,roots);
-        else if (documents!=null) release(context,documents);
+        Uri[] grants=grants(preferences,documents);
+        if (grants!=null) release(context,grants);
         preferences.edit().clear().apply();
     }
 

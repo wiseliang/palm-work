@@ -37,7 +37,7 @@ export function createApp({dataDir=path.join(root,'data'),initialPassword,secure
   });
   app.use(workbookOAuthPath,express.urlencoded({extended:false,limit:'4kb',parameterLimit:12}));
   app.use('/api',(req,_res,next)=>{if(!['GET','HEAD'].includes(req.method)&&!materialUpload(req)&&!transferPatch(req)&&!oauthPost(req)&&(!req.body||typeof req.body!=='object'||Array.isArray(req.body)))fail(400,'请求内容必须为JSON对象');next();});
-  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.13.3'}));
+  app.get('/api/health',(_req,res)=>res.json({ok:true,app:'palm-work',version:'1.13.4'}));
   const auth=installAuth(app,db,{dataDir,initialPassword,secure,publicUrl,basePath});
   installWorkbookOAuth(app,db,{basePath,secure,secret:workbookOAuthSecret,auth});
   app.use('/api',auth);

@@ -267,7 +267,6 @@ public final class MainActivity extends Activity {
                 if (incomingShare!=null && incomingShare.id.equals(armedShare) && incomingShare.documents.length>0) {
                     armedShare=null;
                     chosenDocuments=incomingShare.documents;
-                    pickedFolders.clear();
                     incomingShare=null;
                     shareOwner=null;
                     fileCallback=null;
@@ -559,27 +558,34 @@ public final class MainActivity extends Activity {
                 int count=draft.getJSONArray("files").length();
                 String id=draft.optString("queueId"), owner=draft.optString("owner");
                 boolean usePicked=data.optBoolean("usePicked");
-                ArrayList<Uri> files=new ArrayList<>(), trees=new ArrayList<>();
+                ArrayList<Uri> files=new ArrayList<>(), selectedGrants=new ArrayList<>();
                 JSONArray folderIds=draft.optJSONArray("folderPickIds");
                 Uri[] documents;
+                Uri[] grants;
                 if (usePicked && folderIds!=null && folderIds.length()>0) {
                     for (String pickId:pickIds(folderIds)) {
                         FolderPick folder=pickedFolders.get(pickId);
                         if (folder==null) {files.clear();break;}
-                        trees.add(folder.tree);
+                        selectedGrants.add(folder.tree);
                         files.addAll(Arrays.asList(folder.selection.documents));
                     }
+                    int looseCount=draft.optInt("looseFileCount",0);
+                    if (looseCount>0 && !files.isEmpty() && chosenDocuments!=null && chosenDocuments.length==looseCount) {
+                        files.addAll(Arrays.asList(chosenDocuments));
+                        selectedGrants.addAll(Arrays.asList(chosenDocuments));
+                    } else if (looseCount!=0) files.clear();
                     documents=files.toArray(new Uri[0]);
+                    grants=selectedGrants.toArray(new Uri[0]);
                 } else {
                     documents=usePicked?chosenDocuments:UploadSelection.available(this,id,owner);
-                    if (!usePicked && documents!=null) trees.addAll(Arrays.asList(UploadSelection.availableTrees(this,id,owner)));
+                    grants=usePicked||documents==null ? documents : UploadSelection.availableGrants(this,id,owner,documents);
                 }
                 String reason=null;
                 if (!resumed) reason="foreground";
                 else if (AttachmentUploadService.isBusy()) reason="busy";
                 else if (documents==null||count!=documents.length||count<1||count>200||id.isEmpty()||owner.isEmpty()) {
                     reason="selection";
-                } else if (!startAttachmentUpload(draft,documents,usePicked,trees.toArray(new Uri[0]))) reason="service";
+                } else if (!startAttachmentUpload(draft,documents,usePicked,grants)) reason="service";
                 else if (usePicked) {
                     chosenDocuments=null;
                     pickedFolders.clear();
@@ -602,9 +608,8 @@ public final class MainActivity extends Activity {
         }
     }
 
-    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked,Uri[] trees) {
+    private boolean startAttachmentUpload(JSONObject draft,Uri[] documents,boolean usePicked,Uri[] grants) {
         String[] urls=new String[documents.length];
-        Uri[] grants=trees.length==0 ? documents : trees;
         ClipData clip=ClipData.newRawUri("附件",grants[0]);
         for (int index=0; index<documents.length; index++) {
             urls[index]=documents[index].toString();
@@ -613,7 +618,12 @@ public final class MainActivity extends Activity {
         Intent upload=new Intent(this,AttachmentUploadService.class).putExtra("upload",draft.toString()).putExtra("documents",urls);
         upload.setClipData(clip);
         upload.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
-        if (trees.length>0) upload.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        for (Uri grant:grants) {
+            if (!grant.getPathSegments().isEmpty() && "tree".equals(grant.getPathSegments().get(0))) {
+                upload.addFlags(Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+                break;
+            }
+        }
         AttachmentUploadService.starting(draft.optString("queueId"));
         try {
             if (Build.VERSION.SDK_INT>=26) startForegroundService(upload); else startService(upload);
@@ -621,7 +631,7 @@ public final class MainActivity extends Activity {
             AttachmentUploadService.abandonStartup();
             return false;
         }
-        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents,trees);
+        if (usePicked) UploadSelection.remember(this,draft.optString("queueId"),draft.optString("owner"),documents,grants);
         if (Build.VERSION.SDK_INT>=33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS")!=android.content.pm.PackageManager.PERMISSION_GRANTED
                 && !getPreferences(MODE_PRIVATE).getBoolean("attachment_notice_requested",false)) {
             getPreferences(MODE_PRIVATE).edit().putBoolean("attachment_notice_requested",true).apply();
@@ -653,10 +663,7 @@ public final class MainActivity extends Activity {
             ValueCallback<Uri[]> callback = fileCallback;
             fileCallback = null;
             Uri[] selection = selectedDocumentUris(result, data);
-            if (selection!=null) {
-                chosenDocuments=selection;
-                pickedFolders.clear();
-            }
+            if (selection!=null) chosenDocuments=selection;
             callback.onReceiveValue(selection);
             if (selection == null && result == RESULT_OK) {
                 message("文件选择器没有返回可读取的附件，请重新选择。");

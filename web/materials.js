@@ -3,6 +3,9 @@ import {
 } from './materials-native.js';
 export { nativeRequest };
 
+const supportsMixedUpload = Boolean(androidVersion && (+androidVersion[1]>1
+  || (+androidVersion[1]===1 && (+androidVersion[2]>13 || (+androidVersion[2]===13 && +androidVersion[3]>=4)))));
+
 export function setupMaterials({api, notify, nowDate, openDialog, showTask, showTaskDraft, showLibrary, account}) {
   const $ = id => document.getElementById(id);
   const library = $('materials-workspace');
@@ -18,7 +21,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   const folderSkipped = $('material-folder-skipped');
   const folderList = $('material-folder-groups');
   let folderPreview, folderRequest;
-  const selectionFiles = () => folderPreview?.files ?? [...picker.files];
+  const selectionFiles = () => supportsMixedUpload
+    ? [...(folderPreview?.files??[]),...picker.files] : folderPreview?.files??[...picker.files];
   const driveEntry = $('material-drive-entry');
   const driveURL = $('material-drive-url');
   const clearFiles = $('material-clear-files');
@@ -991,16 +995,17 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       }
       body.append(matches);
     }
-    body.append(node('h3','附件'));
-    const packageButton = node('button','打包下载 ZIP','quiet outline');
-    packageButton.type = 'button';
+    const packageButton = $('material-package-download');
+    const packageStatus = $('material-package-status');
+    const showPackageStatus = message => {
+      packageStatus.textContent = message;
+      packageStatus.hidden = !message;
+    };
     packageButton.disabled = Boolean(item.backup?.pending);
-    const packageStatus = node('p','','muted small');
-    packageStatus.setAttribute('role','status');
-    if (packageButton.disabled) packageStatus.textContent = '等附件备份完成后即可打包。';
+    showPackageStatus(packageButton.disabled ? '等附件备份完成后即可打包。' : '');
     packageButton.onclick = async () => {
       packageButton.disabled = true;
-      packageStatus.textContent = '正在提交打包任务…';
+      showPackageStatus('正在提交打包任务…');
       const active = () => currentDetail===item && account()===owner && detailsDialog.open;
       try {
         await api('materials/export-jobs',{method:'POST',body:{recordId:item.id}});
@@ -1009,14 +1014,12 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         openAnnual(null);
         $('annual-status').textContent = '已提交打包任务，生成后可保存 ZIP。';
       } catch (error) {
-        if (active()) packageStatus.textContent = error.message;
+        if (active()) showPackageStatus(error.message);
       } finally {
         if (active()) packageButton.disabled = false;
       }
     };
-    const packageActions = node('div','','button-row');
-    packageActions.append(packageButton,packageStatus);
-    body.append(packageActions);
+    body.append(node('h3','附件'));
     const pictures=item.files.filter(file=>file.preview).slice(0,12);
     if(pictures.length>1)body.append(photoGallery(pictures));
     body.append(item.files.length ? attachments : node('p', '暂无上传附件', 'muted'),renderDriveLinks(item,owner));
@@ -1835,7 +1838,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
       draft.nativeStaged=true;
       writeDraft(owner,draft);
       const folderPickIds=selection?folderPreview?.groups.map(group=>group.id):undefined;
-      const result=await nativeRequest('start',{draft:{...draft,owner,folderPickIds},usePicked:selection});
+      const looseFileCount=folderPickIds && supportsMixedUpload ? picker.files.length : undefined;
+      const result=await nativeRequest('start',{draft:{...draft,owner,folderPickIds,looseFileCount},usePicked:selection});
       if (!result?.accepted) {
         draft.nativeActive=false;
         writeDraft(owner,draft);
@@ -2543,7 +2547,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   });
   clearFiles.onclick = () => {
     picker.value = '';
-    picker.onchange();
+    clearFolderGroups();
+    renderSelectionChange();
   };
   function renderSelectionChange() {
     error.textContent = '';
@@ -2569,7 +2574,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
     saveButton.textContent = count ? '开始上传 · '+count+' 份' : quickCapture?'收进资料收件箱':'保存资料';
   }
   picker.onchange = () => {
-    clearFolderGroups();
+    if (!supportsMixedUpload) clearFolderGroups();
     renderSelectionChange();
   };
   function matchesTransferFiles(files, expected) {
@@ -2624,7 +2629,8 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
   folderButton.onclick=async()=>{
     if (folderRequest) return;
     const id=crypto.randomUUID(), owner=account(), editor=editorRevision;
-    const total=resumeMode ? readDraft()?.files.length ?? 0 : limits.maxRecordFiles-(record?.files.length??0);
+    const total=resumeMode ? readDraft()?.files.filter(file=>file.folder).length ?? 0
+      : limits.maxRecordFiles-(record?.files.length??0)-(supportsMixedUpload?picker.files.length:0);
     const remaining=total-(folderPreview?.files.length??0);
     if (remaining<=0) {
       error.textContent=resumeMode?'已经选完这批文件，可以继续上传。':'这条资料已经达到附件上限。';
@@ -2679,7 +2685,7 @@ export function setupMaterials({api, notify, nowDate, openDialog, showTask, show
         return;
       }
     }
-    picker.value='';
+    if (!supportsMixedUpload) picker.value='';
     setFolderGroups([...groups,{...result,alias,files}]);
     if (!$('material-title').value.trim()) $('material-title').value=result.name.slice(0,160);
     renderSelectionChange();
